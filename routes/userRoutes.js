@@ -1,17 +1,25 @@
 import express from "express";
-import { createUser, getUser, GoogleLogin, loginUser, validateOtpAndUpdatePassword,sendOTP, getAllUsers, toggleBlockUser } from "../controllers/userControllers.js";
+import {
+  createUser,
+  getUser,
+  GoogleLogin,
+  loginUser,
+  validateOtpAndUpdatePassword,
+  sendOTP,
+  getAllUsers,
+  toggleBlockUser,
+} from "../controllers/userControllers.js";
+import { authLimiter, otpLimiter } from "../middleware/rateLimiters.js";
 
-const userRouter = express.Router()
+const userRouter = express.Router();
 
-userRouter.post("/",createUser)
-userRouter.post("/login",loginUser)
-userRouter.get("/",getUser)
-userRouter.post("/google-login",GoogleLogin)
-userRouter.post("/send-otp",sendOTP)
-userRouter.post("/validate-otp",validateOtpAndUpdatePassword)
-userRouter.get("/all",getAllUsers)
-userRouter.put("/toggle-block/:id",toggleBlockUser)
+userRouter.post("/", authLimiter, createUser);
+userRouter.post("/login", authLimiter, loginUser);
+userRouter.get("/", getUser);
+userRouter.post("/google-login", authLimiter, GoogleLogin);
+userRouter.post("/send-otp", otpLimiter, sendOTP);
+userRouter.post("/validate-otp", otpLimiter, validateOtpAndUpdatePassword);
+userRouter.get("/all", getAllUsers);
+userRouter.put("/toggle-block/:id", toggleBlockUser);
 
 export default userRouter;
-
-

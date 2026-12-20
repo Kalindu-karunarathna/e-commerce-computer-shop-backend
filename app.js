@@ -1,18 +1,19 @@
 import express from "express";
-import cors from "cors";
 import jwt from "jsonwebtoken";
 import morgan from "morgan";
 import { env } from "./config/env.js";
 import { getDbStatus } from "./config/db.js";
+import { applySecurityMiddleware } from "./middleware/security.js";
+import { globalLimiter } from "./middleware/rateLimiters.js";
 import userRouter from "./routes/userRoutes.js";
 import productRouter from "./routes/productRouter.js";
 import orderRouter from "./routes/orderRouter.js";
 
 const app = express();
 
+applySecurityMiddleware(app);
 app.use(morgan(env.NODE_ENV === "production" ? "combined" : "dev"));
-app.use(cors());
-app.use(express.json());
+app.use(globalLimiter);
 
 app.get("/api/health", (req, res) => {
   res.json({
