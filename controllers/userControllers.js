@@ -1,23 +1,23 @@
 import crypto from "node:crypto";
-import User from "../models/user.js";
+import axios from "axios";
 import bcrypt from "bcrypt";
+import User from "../models/user.js";
+import Otp from "../models/otp.js";
 import { env } from "../config/env.js";
 import { signToken } from "../utils/token.js";
 import { HttpError } from "../utils/httpError.js";
-import axios from "axios";
-import nodemailer from "nodemailer";
-import Otp from "../models/otp.js";
+import { isMailConfigured, sendMail } from "../services/mailer.js";
+import {
+  OTP_MAX_ATTEMPTS,
+  OTP_RESEND_COOLDOWN_MS,
+  OTP_TTL_MS,
+  generateOtp,
+  hashOtp,
+  verifyOtpHash,
+} from "../utils/otp.js";
 
-const transporter = nodemailer.createTransport({
-  service: "gmail",
-  host: "smtp.gmail.com",
-  port: 587,
-  secure: false,
-  auth: {
-    user: env.EMAIL_USER,
-    pass: env.GMAIL_APP_PASSWORD,
-  },
-});
+const GENERIC_OTP_SENT_MESSAGE =
+  "If an account with that email exists, an OTP has been sent.";
 
 export async function createUser(req, res) {
   const { email, password, firstName, lastName } = req.body;
@@ -121,18 +121,81 @@ export async function GoogleLogin(req, res) {
   });
 }
 
+export async function sendOTP(req, res) {
+  const email = req.body.email.trim().toLowerCase();
+
+  const user = await User.findOne({ email });
+  if (!user) {
+    return res.json({ message: GENERIC_OTP_SENT_MESSAGE });
+  }
+
+  const existingOtp = await Otp.findOne({ email });
+  if (
+    existingOtp &&
+    Date.now() - existingOtp.createdAt.getTime() < OTP_RESEND_COOLDOWN_MS
+  ) {
+    throw new HttpError(429, "please wait before requesting another OTP");
+  }
+
+  const otpCode = generateOtp();
+  const otpHash = hashOtp(otpCode);
+  const now = new Date();
+  const expiresAt = new Date(now.getTime() + OTP_TTL_MS);
+
+  await Otp.findOneAndUpdate(
+    { email },
+    {
+      $set: {
+        email,
+        otpHash,
+        expiresAt,
+        attempts: 0,
+        createdAt: now,
+      },
+    },
+    { upsert: true, new: true }
+  );
+
+  // TODO(Step 4): Add transactional emails (welcome, order confirmation, shipping updates)
+  if (isMailConfigured()) {
+    await sendMail({
+      to: email,
+      subject: "Your Computech OTP Code",
+      text: `Your OTP code is ${otpCode}. It will expire in 5 minutes.`,
+    });
+  } else if (env.NODE_ENV !== "production") {
+    console.info(`[DEV] OTP for ${email}: ${otpCode}`);
+  }
+
+  return res.json({ message: GENERIC_OTP_SENT_MESSAGE });
+}
+
 export async function validateOtpAndUpdatePassword(req, res) {
+  const email = req.body.email.trim().toLowerCase();
   const otp = req.body.otp.trim();
-  const newPassword = req.body.newPassword;
-  const email = req.body.email.trim();
+  const { newPassword } = req.body;
 
-  const otpRecord = await Otp.findOne({ email, otp });
-
-  if (!otpRecord || otpRecord.expiresAt < Date.now()) {
+  const otpRecord = await Otp.findOne({ email });
+  if (!otpRecord) {
     throw new HttpError(400, "OTP expired or invalid");
   }
 
-  await Otp.deleteMany({ email });
+  if (otpRecord.expiresAt.getTime() <= Date.now()) {
+    await Otp.deleteOne({ _id: otpRecord._id });
+    throw new HttpError(400, "OTP expired or invalid");
+  }
+
+  const isValid = verifyOtpHash(otp, otpRecord.otpHash);
+  if (!isValid) {
+    const nextAttempts = otpRecord.attempts + 1;
+    if (nextAttempts >= OTP_MAX_ATTEMPTS) {
+      await Otp.deleteOne({ _id: otpRecord._id });
+    } else {
+      otpRecord.attempts = nextAttempts;
+      await otpRecord.save();
+    }
+    throw new HttpError(400, "OTP expired or invalid");
+  }
 
   const hashedPassword = await bcrypt.hash(newPassword, 10);
 
@@ -140,43 +203,10 @@ export async function validateOtpAndUpdatePassword(req, res) {
     { email },
     { $set: { password: hashedPassword, isEmailVerified: true } }
   );
+  await Otp.deleteMany({ email });
 
   res.json({
     message: "password update successfully",
-  });
-}
-
-export async function sendOTP(req, res) {
-  const email = req.body.email.trim();
-
-  const user = await User.findOne({ email });
-  if (user === null) {
-    throw new HttpError(404, "user not found");
-  }
-
-  await Otp.deleteMany({ email });
-
-  const otpCode = Math.floor(100000 + Math.random() * 900000).toString();
-
-  const otpDoc = new Otp({
-    email,
-    otp: otpCode,
-    expiresAt: Date.now() + 5 * 60 * 1000,
-  });
-
-  await otpDoc.save();
-
-  const message = {
-    from: env.EMAIL_USER,
-    to: email,
-    subject: "your OTP code.",
-    text: `Your OTP code is ${otpCode}. It will expire in 5 minutes.`,
-  };
-
-  await transporter.sendMail(message);
-
-  res.json({
-    message: "OTP sent successfully",
   });
 }
 
