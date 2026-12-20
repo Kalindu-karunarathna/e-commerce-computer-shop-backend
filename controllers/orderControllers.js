@@ -1,6 +1,6 @@
 import Order from "../models/order.js";
 import Product from "../models/product.js";
-import { isAdmin } from "./userControllers.js";
+import { isAdmin } from "../middleware/auth.js";
 
 export async function createOrder(req,res){
 

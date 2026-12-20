@@ -1,7 +1,7 @@
 import User from "../models/user.js";
 import bcrypt from "bcrypt";
-import jwt from "jsonwebtoken";
 import { env } from "../config/env.js";
+import { signToken } from "../utils/token.js";
 import axios from "axios";
 import nodemailer from "nodemailer";
 import Otp from "../models/otp.js";
@@ -74,19 +74,7 @@ export function loginUser(req,res){
 
                 //if password correct,create token when user login
                 if(isPasswordCorrect){
-                    const payload={
-                        id: user._id.toString(),
-                        email:user.email,
-                        firstName:user.firstName,
-                        lastName:user.lastName,
-                        role:user.role,
-                        isEmailVerified:user.isEmailVerified,
-                        image:user.image
-                    };
-
-                    const token = jwt.sign(payload, env.JWT_KEY, {
-                        expiresIn: env.JWT_EXPIRES_IN
-                    });
+                    const token = signToken(user);
 
                     res.json(
                         {message:"login successful",
@@ -107,30 +95,7 @@ export function loginUser(req,res){
 }
 
 
-//check if request is done by admin or not
-export function isAdmin(req){
-    //check req is done by authorized user
-    if(req.user==null){     
-       
-        return false
-    }
-    //check user role is admin or not
-    if(req.user.role != "admin"){
-        
-        return false
-    }
-    return true
-}
-
-
 export function getUser(req,res){
-
-    if(req.user==null){
-        res.status(401).json({
-            message:"unauthorized"
-        })
-        return
-    }
     res.json(req.user);
 }
 
@@ -159,25 +124,13 @@ export async function GoogleLogin(req,res){
 
             await newUser.save();
 
-            const payload={
-                        email:newUser.email,
-                        firstName:newUser.firstName,
-                        lastName:newUser.lastName,
-                        role:newUser.role,
-                        isEmailVerified:true,
-                        image:newUser.image
-                    };
+            const token = signToken(newUser);
 
-                    const token = jwt.sign(payload, env.JWT_KEY, {
-                        expiresIn: env.JWT_EXPIRES_IN
-                    });
-
-                    res.json(
-                        {message:"login successful",
-                         token:token,   
-                         role:newUser.role           
-                        }
-                    )
+            res.json({
+                message:"login successful",
+                token:token,
+                role:newUser.role
+            });
 
         }else{
 
@@ -188,25 +141,13 @@ export async function GoogleLogin(req,res){
                     return;
                 }
 
-            const payload={
-                        email:user.email,
-                        firstName:user.firstName,
-                        lastName:user.lastName,
-                        role:user.role,
-                        isEmailVerified:user.isEmailVerified,
-                        image:user.image
-                    };
+            const token = signToken(user);
 
-                    const token = jwt.sign(payload, env.JWT_KEY, {
-                        expiresIn: env.JWT_EXPIRES_IN
-                    });
-
-                    res.json(
-                        {message:"login successful",
-                         token:token,   
-                         role:user.role           
-                        }
-                    )
+            res.json({
+                message:"login successful",
+                token:token,
+                role:user.role
+            });
         }
 
     }catch (err) {
@@ -317,15 +258,8 @@ export async function sendOTP(req,res){
 
 
 export async function getAllUsers(req,res){
-    if(!isAdmin){
-        res.status(401).json({
-            message : "Unauthorized"
-        })
-        return;
-    }
-
     try{
-        const users = await User.find()
+        const users = await User.find().select("-password")
         res.json(users)
     }
     catch(err){
@@ -341,11 +275,6 @@ export async function getAllUsers(req,res){
 
 
 export async function toggleBlockUser(req, res) {
-    // ✅ check admin first
-    if (!isAdmin(req)) {
-        return res.status(403).json({ message: "Unauthorized" });
-    }
-
     try {
         const userId = req.params.id;
         const { isBlocked } = req.body;

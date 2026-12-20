@@ -1,5 +1,5 @@
 import Product from "../models/product.js"
-import { isAdmin } from "./userControllers.js"
+import { isAdmin } from "../middleware/auth.js"
 
 
 //function for create product
