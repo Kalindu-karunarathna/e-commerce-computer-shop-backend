@@ -103,7 +103,7 @@ export function updateProduct(req,res){
 
     const productId = req.params.productId
 
-    Product.updateOne({productId:productId},req.body).then(
+    Product.updateOne({productId:productId}, { $set: req.body }).then(
         ()=>{
             res.json({
                 message : "product update successfully"
