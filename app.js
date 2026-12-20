@@ -5,6 +5,7 @@ import { getDbStatus } from "./config/db.js";
 import { applySecurityMiddleware } from "./middleware/security.js";
 import { globalLimiter } from "./middleware/rateLimiters.js";
 import { attachUser } from "./middleware/auth.js";
+import { notFound, errorHandler } from "./middleware/errorHandler.js";
 import userRouter from "./routes/userRoutes.js";
 import productRouter from "./routes/productRouter.js";
 import orderRouter from "./routes/orderRouter.js";
@@ -28,5 +29,8 @@ app.use(attachUser);
 app.use("/api/users", userRouter);
 app.use("/api/products", productRouter);
 app.use("/api/orders", orderRouter);
+
+app.use(notFound);
+app.use(errorHandler);
 
 export default app;
