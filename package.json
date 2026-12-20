@@ -1,10 +1,16 @@
 {
-  "name": "project",
+  "name": "computech-backend",
   "version": "1.0.0",
-  "description": "fullstack project",
+  "description": "Computech e-commerce computer shop backend",
   "main": "index.js",
   "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
   "scripts": {
+    "start": "node index.js",
+    "dev": "node --watch index.js",
+    "seed": "node scripts/seed.js",
     "test": "echo \"Error: no test specified\" && exit 1"
   },
   "author": "kalindu",
@@ -15,8 +21,12 @@
     "cors": "^2.8.6",
     "dotenv": "^17.3.1",
     "express": "^5.1.0",
+    "express-rate-limit": "^8.7.6",
+    "helmet": "^9.0.0",
     "jsonwebtoken": "^9.0.2",
     "mongoose": "^8.19.3",
-    "nodemailer": "^8.0.2"
+    "morgan": "^1.12.1",
+    "nodemailer": "^8.0.2",
+    "zod": "^4.6.7"
   }
 }
