@@ -1,12 +1,10 @@
 import User from "../models/user.js";
 import bcrypt from "bcrypt";
 import jwt from "jsonwebtoken";
-import dotenv from "dotenv"
+import { env } from "../config/env.js";
 import axios from "axios";
 import nodemailer from "nodemailer";
 import Otp from "../models/otp.js";
-
-dotenv.config()
 
 
 const transporter = nodemailer.createTransport({
@@ -15,8 +13,8 @@ const transporter = nodemailer.createTransport({
     port:587,
     secure:false,
     auth:{
-        user:"computechecommercecomputershop@gmail.com",
-        pass:process.env.GMAIL_APP_PASSWORD
+        user:env.EMAIL_USER,
+        pass:env.GMAIL_APP_PASSWORD
     }
 })
 
@@ -87,8 +85,8 @@ export function loginUser(req,res){
                         image:user.image
                     };
 
-                    const token = jwt.sign(payload,process.env.JWT_KEY,{
-                        expiresIn:"150h"
+                    const token = jwt.sign(payload, env.JWT_KEY, {
+                        expiresIn: env.JWT_EXPIRES_IN
                     });
 
                     res.json(
@@ -174,8 +172,8 @@ export async function GoogleLogin(req,res){
                         image:newUser.image
                     };
 
-                    const token = jwt.sign(payload,process.env.JWT_KEY,{
-                        expiresIn:"150h"
+                    const token = jwt.sign(payload, env.JWT_KEY, {
+                        expiresIn: env.JWT_EXPIRES_IN
                     });
 
                     res.json(
@@ -203,8 +201,8 @@ export async function GoogleLogin(req,res){
                         image:user.image
                     };
 
-                    const token = jwt.sign(payload,process.env.JWT_KEY,{
-                        expiresIn:"150h"
+                    const token = jwt.sign(payload, env.JWT_KEY, {
+                        expiresIn: env.JWT_EXPIRES_IN
                     });
 
                     res.json(
@@ -294,7 +292,7 @@ export async function sendOTP(req,res){
     await otpDoc.save();
 
     const message ={
-        from:"computechecommercecomputershop@gmail.com",
+        from: env.EMAIL_USER,
         to:email,
         subject:"your OTP code.",
         text: `Your OTP code is ${otpCode}. It will expire in 5 minutes.`,
