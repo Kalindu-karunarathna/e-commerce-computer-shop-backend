@@ -1,78 +1,55 @@
-import express from "express";
-import mongoose from "mongoose";
-import userRouter from "./routes/userRoutes.js";
-import jwt from "jsonwebtoken";
-import productRouter from "./routes/productRouter.js"
-import cors from "cors";
 import { env } from "./config/env.js";
-import orderRouter from "./routes/orderRouter.js";
+import { connectDB, disconnectDB } from "./config/db.js";
+import app from "./app.js";
 
-//connect to mongodb database 
-const mongodbUrl = env.MONGO_URL;
+let server;
+let shuttingDown = false;
 
-mongoose.connect(mongodbUrl).then(
-    ()=>{
-        console.log("connected to mongodb");
+async function shutdown(signal) {
+  if (shuttingDown) {
+    return;
+  }
+  shuttingDown = true;
+  console.info(`Received ${signal}. Shutting down gracefully...`);
+
+  const forceExitTimer = setTimeout(() => {
+    console.error("Graceful shutdown timed out; forcing exit.");
+    process.exit(1);
+  }, 10000);
+  forceExitTimer.unref();
+
+  try {
+    if (server) {
+      await new Promise((resolve, reject) => {
+        server.close((err) => (err ? reject(err) : resolve()));
+      });
     }
-).catch(err => console.log("mongo err",err));
+    await disconnectDB();
+    clearTimeout(forceExitTimer);
+    process.exit(0);
+  } catch (err) {
+    console.error("Error during graceful shutdown:", err.message);
+    process.exit(1);
+  }
+}
 
-
-const app = express()
-const port = env.PORT;
-
-app.use(cors()) //to avoid blocking api calls 
-
-app.use(express.json())
-
-
-
-
-//middlewear that use to send user request to relevent routers
-//catch the request, then read the token that come with request and include token details inside the request and pass the request
-app.use((req,res,next)=>{
-    const authorizationHeader = req.header("Authorization")//take the authorization header from the headers in request 
-    //authorization header contain the token
-    
-    //if there is token, remove the Bearer part
-    if (authorizationHeader!=null){
-        const token = authorizationHeader.replace("Bearer ","")   
-        jwt.verify(token, env.JWT_KEY, (error, content) => {  //verify the token and get the content in the token
-            
-            if (content==null){
-                console.log("invalid access")
-                res.status(401).json({
-                    message: "invalid token"
-                })
-                return  //if token is invalid, return...otherwise else part and next() will execute
-            }
-            else{
-                console.log(content)
-                req.user = content //if there is content in the token, include that content in req.user
-                next()  //pass the request now, which contain the details in the token
-            }
-            
-        })
-    }
-    else{
-        next()// if there is no token, pass the request because it's a new sign up request 
-    }
-})
-
-
-
-
-
-
-app.use("/api/users",userRouter)
-app.use("/api/products",productRouter)
-app.use("/api/orders",orderRouter)
-
-
-
-
-app.listen(port,()=>{
-    console.log("server is running");
+process.on("SIGTERM", () => shutdown("SIGTERM"));
+process.on("SIGINT", () => shutdown("SIGINT"));
+process.on("unhandledRejection", (reason) => {
+  const message = reason instanceof Error ? reason.message : String(reason);
+  console.error("Unhandled Promise Rejection:", message);
 });
 
+async function start() {
+  try {
+    await connectDB();
+    server = app.listen(env.PORT, () => {
+      console.info(`Server running on port ${env.PORT} (${env.NODE_ENV})`);
+    });
+  } catch (err) {
+    console.error("Failed to start server:", err.message);
+    process.exit(1);
+  }
+}
 
-//later create cart in backend
+start();

@@ -63,7 +63,6 @@ export function loginUser(req,res){
             else{
                 const user = users[0] //if email found, get the user
 
-                console.log("Blocked status:", user.isBlocked, "email:", user.email);
                 if(user.isBlocked){
                     res.status(403).json({
                         message : "user is blocked..contact admin.."
@@ -95,7 +94,6 @@ export function loginUser(req,res){
                          role:user.role           
                         }
                     )
-                    console.log(token)
                 }
                 //if password was wrong respond invalid password
                 else{
@@ -138,8 +136,6 @@ export function getUser(req,res){
 
 
 export async function GoogleLogin(req,res){
-    console.log(req.body.token)
-
     try{
         const response = await axios.get("https://www.googleapis.com/oauth2/v3/userinfo",{
             headers : {
@@ -214,9 +210,6 @@ export async function GoogleLogin(req,res){
         }
 
     }catch (err) {
-    console.log("FULL ERROR:", err);
-    console.log("ERROR RESPONSE:", err.response?.data);
-
     res.status(500).json({
         message: "google login failed",
         error: err.message
@@ -372,8 +365,6 @@ export async function toggleBlockUser(req, res) {
 
         // ✅ prevent blocking another admin
         if (user.role === "admin") {
-            console.log("req.user.id:", req.user.id);
-
             return res.status(400).json({ message: "Cannot block another admin" });
         }
 
