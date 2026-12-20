@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import User from "../models/user.js";
 import bcrypt from "bcrypt";
 import { env } from "../config/env.js";
@@ -19,14 +20,15 @@ const transporter = nodemailer.createTransport({
 });
 
 export async function createUser(req, res) {
-  const data = req.body;
-  const hashPassword = await bcrypt.hash(data.password, 10);
+  const { email, password, firstName, lastName } = req.body;
+  const normalizedEmail = email.trim().toLowerCase();
+  const hashPassword = await bcrypt.hash(password, 10);
 
   const newUser = new User({
-    email: data.email,
+    email: normalizedEmail,
     password: hashPassword,
-    firstName: data.firstName,
-    lastName: data.lastName,
+    firstName,
+    lastName,
   });
 
   await newUser.save();
@@ -35,8 +37,9 @@ export async function createUser(req, res) {
 
 export async function loginUser(req, res) {
   const { email, password } = req.body;
+  const normalizedEmail = email.trim().toLowerCase();
 
-  const user = await User.findOne({ email });
+  const user = await User.findOne({ email: normalizedEmail });
   if (!user) {
     throw new HttpError(401, "invalid email or password");
   }
@@ -75,24 +78,35 @@ export async function GoogleLogin(req, res) {
     throw new HttpError(401, "invalid google token");
   }
 
-  const user = await User.findOne({ email: response.data.email });
+  const {
+    email,
+    email_verified: emailVerified,
+    given_name: givenName,
+    family_name: familyName,
+    picture,
+  } = response.data ?? {};
 
-  if (user == null) {
-    const newUser = new User({
-      email: response.data.email,
-      firstName: response.data.given_name,
-      lastName: response.data.family_name,
-      password: "123",
-      image: response.data.picture,
+  if (!email || emailVerified !== true) {
+    throw new HttpError(401, "google account email is not verified");
+  }
+
+  const normalizedEmail = String(email).trim().toLowerCase();
+  let user = await User.findOne({ email: normalizedEmail });
+
+  if (!user) {
+    const randomPassword = crypto.randomBytes(32).toString("hex");
+    const hashedPassword = await bcrypt.hash(randomPassword, 10);
+
+    user = new User({
+      email: normalizedEmail,
+      firstName: (givenName && String(givenName).trim()) || "User",
+      lastName: (familyName && String(familyName).trim()) || "-",
+      password: hashedPassword,
+      isEmailVerified: true,
+      image: picture || "/default.jpg",
     });
 
-    await newUser.save();
-    const token = signToken(newUser);
-    return res.json({
-      message: "login successful",
-      token,
-      role: newUser.role,
-    });
+    await user.save();
   }
 
   if (user.isBlocked) {
@@ -100,7 +114,7 @@ export async function GoogleLogin(req, res) {
   }
 
   const token = signToken(user);
-  return res.json({
+  res.json({
     message: "login successful",
     token,
     role: user.role,
