@@ -40,8 +40,8 @@ All runtime variables are validated at startup in `config/env.js`. The server ex
 | `EMAIL_USER` | Production only | `""` | Gmail address used to send OTP emails. |
 | `GMAIL_APP_PASSWORD` | Production only | `""` | Gmail App Password for SMTP authentication. |
 | `OTP_SECRET` | No | `JWT_KEY` | HMAC-SHA256 secret for hashing OTP codes. |
-| `SEED_ADMIN_EMAIL` | Seed script only | — | Email address for the seeded admin account. |
-| `SEED_ADMIN_PASSWORD` | Seed script only | — | Password (8–72 chars) for the seeded admin account. |
+| `SEED_ADMIN_EMAIL` | Seed script only | — | Email address for the seeded admin account (leave empty in `.env.example`; set before seeding). |
+| `SEED_ADMIN_PASSWORD` | Seed script only | — | Password (10–72 chars, cannot be a weak default or match the email local part; set before seeding). |
 
 ## Scripts
 
@@ -53,17 +53,30 @@ All runtime variables are validated at startup in `config/env.js`. The server ex
 
 ## Creating the First Admin
 
-Set `SEED_ADMIN_EMAIL` and `SEED_ADMIN_PASSWORD` in `.env` (or pass them via environment variables) and run:
+Set `SEED_ADMIN_EMAIL` and `SEED_ADMIN_PASSWORD` in `.env` (or pass them via environment variables — password must be 10–72 characters and not a weak default or equal to the email local part) and run:
 
 ```bash
 npm run seed
 ```
 
-Optional flags:
-- `--reset-products`: clears the `products` collection before seeding (development only).
-- `--force`: required to allow seeding when `NODE_ENV=production`.
+### Seed Script Safety Rules & Flags
 
-The seed script is idempotent — running it repeatedly upserts the admin user and sample products without creating duplicates.
+- **Target confirmation**: Prints `Target database: <host>/<dbname>` (without credentials) before connecting. If the host is not `localhost` or `127.0.0.1`, the script aborts before connecting unless `--yes` is passed.
+- **Non-destructive by default**:
+  - Existing admin users are left unchanged unless `--reset-admin-password` is passed.
+  - Existing non-admin users with `SEED_ADMIN_EMAIL` are never promoted or modified unless `--promote` is explicitly passed (and their password stays untouched unless `--reset-admin-password` is also passed).
+  - Sample products use `$setOnInsert`, so edits made in the admin panel (price, stock, availability) are preserved across re-runs unless `--refresh-products` is passed.
+
+Available flags:
+
+| Flag | Description |
+|---|---|
+| `--yes` | Required when targeting a remote/non-localhost database host. |
+| `--promote` | Promote an existing non-admin user matching `SEED_ADMIN_EMAIL` to `admin` (keeps existing password unless combined with `--reset-admin-password`). |
+| `--reset-admin-password` | Reset the password of an existing (or newly promoted) admin user to `SEED_ADMIN_PASSWORD`. |
+| `--refresh-products` | Overwrite existing sample products with the seed defaults (`$set`). |
+| `--reset-products` | Delete all documents in the `products` collection before seeding (development only). |
+| `--force` | Required to allow seeding when `NODE_ENV=production`. |
 
 ## Folder Structure
 
@@ -129,7 +142,7 @@ All JSON error responses follow:
 - `403`: forbidden (insufficient role) or blocked user
 - `404`: resource or route not found
 - `409`: duplicate unique resource (e.g. email or `productId`)
-- `429`: rate limit exceeded or OTP resend cooldown active
+- `429`: rate limit exceeded
 - `500`: internal server error (error details/stack are omitted in production)
 
 ### Routes
@@ -159,10 +172,16 @@ All JSON error responses follow:
 
 ### Enforced
 - **HTTP Hardening**: `helmet()` security headers, `100kb` JSON body size cap, strict `CORS_ORIGINS` allowlist, and configurable `TRUST_PROXY`.
-- **Rate Limiting**: Global (`300 / 15 min`), auth routes (`10 / 15 min`), and OTP routes (`5 / 15 min`) via `express-rate-limit`.
+- **Rate Limiting**: Tiered per-route limits via `express-rate-limit` (all disabled when `NODE_ENV=test`):
+  - Global: `600 / 15 min` per IP
+  - `POST /api/users/login`: `10` failed attempts `/ 15 min` per IP + normalized email (`skipSuccessfulRequests: true`)
+  - `POST /api/users/google-login`: `20` failed attempts `/ 15 min` per IP (`skipSuccessfulRequests: true`)
+  - `POST /api/users` (register): `10 / hour` per IP
+  - `POST /api/users/send-otp`: `5 / 15 min` per IP + normalized email
+  - `POST /api/users/validate-otp`: `10 / 15 min` per IP + normalized email
 - **DB-Backed JWT Auth**: Tokens expire after `JWT_EXPIRES_IN` (default `7d`) and are re-verified against MongoDB on every request, so blocking a user or changing their role takes effect immediately.
 - **Credential & Password Hygiene**: Bcrypt password hashing (`cost 10`), global `toJSON` password stripping on `User`, uniform `401` login failures to avoid account enumeration, random unusable passwords for Google sign-up accounts, and verified-email enforcement on Google OAuth.
-- **OTP Hardening**: Cryptographically random 6-digit OTPs (`crypto.randomInt`), HMAC-SHA256 storage, `crypto.timingSafeEqual` verification, 5-minute TTL index, 5-attempt lockout, 60-second resend cooldown, and non-enumerating responses.
+- **OTP Hardening**: Cryptographically random 6-digit OTPs (`crypto.randomInt`), HMAC-SHA256 storage, `crypto.timingSafeEqual` verification, 5-minute TTL index, 5-attempt lockout, silent 60-second resend cooldown (returns the same generic `200`), and non-enumerating responses even on mail transport errors.
 - **Input Validation & Injection Protection**: Strict Zod validation stripping unknown fields (`$set`-only updates), escaped regex search queries (max 100 chars, `.limit(50)`), server-side product price lookup during checkout, and no secret/token/body logging.
 
 ### Deferred to Later Steps
