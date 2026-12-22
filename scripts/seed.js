@@ -217,9 +217,52 @@ const SAMPLE_PRODUCTS = [
   },
 ];
 
+function parseMongoTarget(mongoUrl) {
+  const withoutProtocol = mongoUrl.replace(/^mongodb(\+srv)?:\/\//i, "");
+  const pathStart = withoutProtocol.search(/[/?]/);
+  const authority =
+    pathStart === -1 ? withoutProtocol : withoutProtocol.slice(0, pathStart);
+  const rest = pathStart === -1 ? "" : withoutProtocol.slice(pathStart);
+
+  const atIndex = authority.lastIndexOf("@");
+  const hostPart = atIndex === -1 ? authority : authority.slice(atIndex + 1);
+
+  const dbMatch = rest.match(/^\/([^?]*)/);
+  const dbName = dbMatch && dbMatch[1] ? decodeURIComponent(dbMatch[1]) : "(default)";
+
+  const hostnames = hostPart
+    .split(",")
+    .map((entry) => entry.trim())
+    .filter(Boolean)
+    .map((entry) => {
+      if (entry.startsWith("[")) {
+        const end = entry.indexOf("]");
+        return end === -1 ? entry : entry.slice(1, end);
+      }
+      return entry.split(":")[0];
+    });
+
+  const isLocal =
+    hostnames.length > 0 &&
+    hostnames.every((hostname) => {
+      const lower = hostname.toLowerCase();
+      return lower === "localhost" || lower === "127.0.0.1";
+    });
+
+  return {
+    host: hostnames.join(",") || "unknown",
+    dbName,
+    isLocal,
+  };
+}
+
 async function seed() {
   const args = new Set(process.argv.slice(2));
   const force = args.has("--force");
+  const yes = args.has("--yes");
+  const promote = args.has("--promote");
+  const resetAdminPassword = args.has("--reset-admin-password");
+  const refreshProducts = args.has("--refresh-products");
   const resetProducts = args.has("--reset-products");
 
   if (env.NODE_ENV === "production" && !force) {
@@ -238,30 +281,62 @@ async function seed() {
 
   const { SEED_ADMIN_EMAIL, SEED_ADMIN_PASSWORD } = getSeedEnv();
 
+  const target = parseMongoTarget(env.MONGO_URL);
+  console.info(`Target database: ${target.host}/${target.dbName}`);
+
+  if (!target.isLocal && !yes) {
+    console.error(
+      "Refusing to seed remote database without --yes flag."
+    );
+    process.exit(1);
+  }
+
   await connectDB();
 
   try {
-    const hashedPassword = await bcrypt.hash(SEED_ADMIN_PASSWORD, 10);
-    const existingAdmin = await User.findOne({ email: SEED_ADMIN_EMAIL });
+    const existingUser = await User.findOne({ email: SEED_ADMIN_EMAIL });
+    let adminAction;
 
-    await User.findOneAndUpdate(
-      { email: SEED_ADMIN_EMAIL },
-      {
-        $set: {
-          email: SEED_ADMIN_EMAIL,
-          firstName: existingAdmin?.firstName || "Admin",
-          lastName: existingAdmin?.lastName || "Computech",
-          password: hashedPassword,
-          role: "admin",
-          isEmailVerified: true,
-          isBlocked: false,
-          image: existingAdmin?.image || "/default.jpg",
-        },
-      },
-      { upsert: true, new: true }
-    );
+    if (!existingUser) {
+      const hashedPassword = await bcrypt.hash(SEED_ADMIN_PASSWORD, 10);
+      await User.create({
+        email: SEED_ADMIN_EMAIL,
+        firstName: "Admin",
+        lastName: "Computech",
+        password: hashedPassword,
+        role: "admin",
+        isEmailVerified: true,
+        isBlocked: false,
+        image: "/default.jpg",
+      });
+      adminAction = "created";
+    } else if (existingUser.role === "admin") {
+      if (resetAdminPassword) {
+        existingUser.password = await bcrypt.hash(SEED_ADMIN_PASSWORD, 10);
+        await existingUser.save();
+        adminAction = "password reset";
+      } else {
+        adminAction = "unchanged";
+      }
+    } else {
+      if (!promote) {
+        console.error(
+          `Refusing to modify existing non-admin user (${SEED_ADMIN_EMAIL}). Pass --promote to promote this account to admin.`
+        );
+        process.exitCode = 1;
+        return;
+      }
 
-    const adminAction = existingAdmin ? "updated" : "created";
+      existingUser.role = "admin";
+      existingUser.isEmailVerified = true;
+      if (resetAdminPassword) {
+        existingUser.password = await bcrypt.hash(SEED_ADMIN_PASSWORD, 10);
+        adminAction = "promoted (password reset)";
+      } else {
+        adminAction = "promoted";
+      }
+      await existingUser.save();
+    }
 
     let deletedProducts = 0;
     if (resetProducts) {
@@ -270,18 +345,32 @@ async function seed() {
     }
 
     let insertedProducts = 0;
-    let updatedProducts = 0;
+    let refreshedProducts = 0;
+    let skippedProducts = 0;
 
     for (const product of SAMPLE_PRODUCTS) {
-      const res = await Product.updateOne(
-        { productId: product.productId },
-        { $set: product },
-        { upsert: true }
-      );
-      if (res.upsertedCount > 0) {
-        insertedProducts += 1;
-      } else if (res.modifiedCount > 0) {
-        updatedProducts += 1;
+      if (refreshProducts) {
+        const res = await Product.updateOne(
+          { productId: product.productId },
+          { $set: product },
+          { upsert: true }
+        );
+        if (res.upsertedCount > 0) {
+          insertedProducts += 1;
+        } else {
+          refreshedProducts += 1;
+        }
+      } else {
+        const res = await Product.updateOne(
+          { productId: product.productId },
+          { $setOnInsert: product },
+          { upsert: true }
+        );
+        if (res.upsertedCount > 0) {
+          insertedProducts += 1;
+        } else {
+          skippedProducts += 1;
+        }
       }
     }
 
@@ -293,7 +382,7 @@ async function seed() {
       console.info(`  Reset products deleted: ${deletedProducts}`);
     }
     console.info(
-      `  Sample products: ${insertedProducts} inserted, ${updatedProducts} updated (${SAMPLE_PRODUCTS.length} processed, ${totalProducts} total in DB)`
+      `  Sample products: ${insertedProducts} inserted, ${refreshedProducts} refreshed, ${skippedProducts} skipped (${totalProducts} total in DB)`
     );
   } finally {
     await disconnectDB();

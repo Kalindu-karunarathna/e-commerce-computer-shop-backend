@@ -82,22 +82,51 @@ export const env = Object.freeze({
   OTP_SECRET: parsed.data.OTP_SECRET || parsed.data.JWT_KEY,
 });
 
-const seedEnvSchema = z.object({
-  SEED_ADMIN_EMAIL: z
-    .string({ error: "SEED_ADMIN_EMAIL is required" })
-    .trim()
-    .toLowerCase()
-    .pipe(z.email("SEED_ADMIN_EMAIL must be a valid email address")),
-  SEED_ADMIN_PASSWORD: z
-    .string({ error: "SEED_ADMIN_PASSWORD is required" })
-    .min(8, "SEED_ADMIN_PASSWORD must be at least 8 characters")
-    .max(72, "SEED_ADMIN_PASSWORD must be at most 72 characters"),
-});
+const SEED_PASSWORD_DENY_LIST = new Set([
+  "changeme123!",
+  "password",
+  "password123",
+  "admin123",
+  "admin",
+]);
+
+const seedEnvSchema = z
+  .object({
+    SEED_ADMIN_EMAIL: z
+      .string({ error: "SEED_ADMIN_EMAIL is required" })
+      .trim()
+      .min(1, "SEED_ADMIN_EMAIL is required")
+      .toLowerCase()
+      .pipe(z.email("SEED_ADMIN_EMAIL must be a valid email address")),
+    SEED_ADMIN_PASSWORD: z
+      .string({ error: "SEED_ADMIN_PASSWORD is required" })
+      .min(10, "SEED_ADMIN_PASSWORD must be at least 10 characters")
+      .max(72, "SEED_ADMIN_PASSWORD must be at most 72 characters"),
+  })
+  .superRefine((data, ctx) => {
+    const normalizedPassword = data.SEED_ADMIN_PASSWORD.trim().toLowerCase();
+    if (SEED_PASSWORD_DENY_LIST.has(normalizedPassword)) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["SEED_ADMIN_PASSWORD"],
+        message: "SEED_ADMIN_PASSWORD is too weak or uses a disallowed default value",
+      });
+    }
+
+    const emailLocalPart = data.SEED_ADMIN_EMAIL.split("@")[0]?.toLowerCase();
+    if (emailLocalPart && normalizedPassword === emailLocalPart) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["SEED_ADMIN_PASSWORD"],
+        message: "SEED_ADMIN_PASSWORD must not match the email local part",
+      });
+    }
+  });
 
 export function getSeedEnv() {
   const seedParsed = seedEnvSchema.safeParse({
-    SEED_ADMIN_EMAIL: process.env.SEED_ADMIN_EMAIL,
-    SEED_ADMIN_PASSWORD: process.env.SEED_ADMIN_PASSWORD,
+    SEED_ADMIN_EMAIL: process.env.SEED_ADMIN_EMAIL || undefined,
+    SEED_ADMIN_PASSWORD: process.env.SEED_ADMIN_PASSWORD || undefined,
   });
 
   if (!seedParsed.success) {
