@@ -165,8 +165,11 @@ All JSON error responses follow:
 | `PUT /api/products/:productId` | Admin | Partial product fields | `200 { message }` |
 | `DELETE /api/products/:productId` | Admin | — | `200 { message }` |
 | `POST /api/orders` | Auth | `{ name?, phone, address, items: [{ productId, quantity }] }` | `201 { message, orderId }` |
-| `GET /api/orders` | Auth (Admin: all, Customer: own) | — | `200 Order[]` (newest first) |
+| `GET /api/orders` | Auth (own orders only, customers and admins) | — | `200 Order[]` (newest first) |
+| `GET /api/orders/all` | Admin | — | `200 Order[]` (all orders, newest first) |
 | `PUT /api/orders/:orderId` | Admin | `{ status, notes? }` (`pending \| shipped \| delivered \| cancelled`) | `200 { message }` |
+
+> Note: `GET /api/orders` always returns only the authenticated caller's own orders (for both customers and admins). Admins listing every customer's orders must use `GET /api/orders/all`.
 
 ## Security Notes
 

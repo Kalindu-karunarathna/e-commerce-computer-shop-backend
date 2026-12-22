@@ -1,6 +1,5 @@
 import Order from "../models/order.js";
 import Product from "../models/product.js";
-import { isAdmin } from "../middleware/auth.js";
 import { HttpError } from "../utils/httpError.js";
 
 export async function createOrder(req, res) {
@@ -90,9 +89,15 @@ export async function createOrder(req, res) {
   });
 }
 
+// TODO(Step 2/3): pagination
 export async function getOrders(req, res) {
-  const filter = isAdmin(req) ? {} : { email: req.user.email };
-  const orders = await Order.find(filter).sort({ date: -1 });
+  const orders = await Order.find({ email: req.user.email }).sort({ date: -1 });
+  res.json(orders);
+}
+
+// TODO(Step 2/3): pagination
+export async function getAllOrders(req, res) {
+  const orders = await Order.find().sort({ date: -1 });
   res.json(orders);
 }
 
