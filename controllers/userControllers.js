@@ -134,7 +134,7 @@ export async function sendOTP(req, res) {
     existingOtp &&
     Date.now() - existingOtp.createdAt.getTime() < OTP_RESEND_COOLDOWN_MS
   ) {
-    throw new HttpError(429, "please wait before requesting another OTP");
+    return res.json({ message: GENERIC_OTP_SENT_MESSAGE });
   }
 
   const otpCode = generateOtp();
@@ -158,11 +158,18 @@ export async function sendOTP(req, res) {
 
   // TODO(Step 4): Add transactional emails (welcome, order confirmation, shipping updates)
   if (isMailConfigured()) {
-    await sendMail({
-      to: email,
-      subject: "Your Computech OTP Code",
-      text: `Your OTP code is ${otpCode}. It will expire in 5 minutes.`,
-    });
+    try {
+      await sendMail({
+        to: email,
+        subject: "Your Computech OTP Code",
+        text: `Your OTP code is ${otpCode}. It will expire in 5 minutes.`,
+      });
+    } catch (err) {
+      console.error(
+        "Failed to send OTP email:",
+        err instanceof Error ? err.message : "unknown mail error"
+      );
+    }
   } else if (env.NODE_ENV !== "production") {
     console.info(`[DEV] OTP for ${email}: ${otpCode}`);
   }
