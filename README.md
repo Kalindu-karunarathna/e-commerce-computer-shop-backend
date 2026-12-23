@@ -49,7 +49,8 @@ All runtime variables are validated at startup in `config/env.js`. The server ex
 |---|---|
 | `npm start` | Start the production server (`node index.js`). |
 | `npm run dev` | Start the server with auto-reload (`node --watch index.js`). |
-| `npm run seed` | Seed the admin user and 14 sample products (idempotent). |
+| `npm run seed` | Seed the admin user, canonical categories/brands and 32 sample products (idempotent, non-destructive). |
+| `npm run migrate:step2 -- [--apply] [--yes]` | Step 2 catalog migration (dry run by default). |
 
 ## Creating the First Admin
 
@@ -158,18 +159,50 @@ All JSON error responses follow:
 | `POST /api/users/validate-otp` | Public | `{ email, otp, newPassword }` | `200 { message }` |
 | `GET /api/users/all` | Admin | — | `200 User[]` (password excluded) |
 | `PUT /api/users/toggle-block/:id` | Admin | `{ isBlocked }` | `200 { message, user }` (password excluded) |
-| `GET /api/products` | Public (Admin sees unavailable) | — | `200 Product[]` |
-| `GET /api/products/search/:query` | Public | — | `200 Product[]` (available only, max 50) |
-| `GET /api/products/:productId` | Public (Admin sees unavailable) | — | `200 Product` or `404` |
-| `POST /api/products` | Admin | Product fields | `201 { message }` |
+| `GET /api/products` | Public (**available products only, for everyone**) | Query: see below | `200 { items, page, limit, total, totalPages, priceBounds }` |
+| `GET /api/products/manage` | Admin | Query: see below | `200 { items, page, limit, total, totalPages, summary }` |
+| `GET /api/products/search/:query` | Public | — | `200 Product[]` (**deprecated alias**; available only, max 50) |
+| `GET /api/products/:productId` | Public (Admin sees unavailable) | — | `200 Product` (with `specs`, `discountPercent`, `inStock`) or `404` |
+| `POST /api/products` | Admin | Product fields incl. `specs`; `category`/`brand` must exist and be active | `201 { message }` |
 | `PUT /api/products/:productId` | Admin | Partial product fields | `200 { message }` |
 | `DELETE /api/products/:productId` | Admin | — | `200 { message }` |
+| `GET /api/categories` | Public | — | `200 Category[]` (active only, `productCount` = available products) |
+| `GET /api/categories/manage` | Admin | — | `200 Category[]` (all, `productCount` = all products) |
+| `POST /api/categories` | Admin | `{ name, description?, image?, sortOrder?, isActive? }` | `201 { message, category }` |
+| `PUT /api/categories/:id` | Admin | Partial body; renaming cascades to products | `200 { message, category }` |
+| `DELETE /api/categories/:id` | Admin | — | `200 { message }`; `409` if in use; `400` for `Others` |
+| `GET /api/brands` · `GET /api/brands/manage` · `POST /api/brands` · `PUT /api/brands/:id` · `DELETE /api/brands/:id` | Public / Admin | Same rules as categories; body `{ name, logo?, isActive? }`; `Generic` is protected | see categories |
+| `POST /api/contact` | Public (5 / hour / IP) | `{ name, email, subject?, message, website? }` (`website` = honeypot) | `201 { message }` |
+| `GET /api/contact` | Admin | Query: `status`, `page`, `limit` | `200 { items, page, limit, total, totalPages, counts }` |
+| `PUT /api/contact/:id/status` | Admin | `{ status: new\|read\|resolved }` | `200 { message }` |
+| `DELETE /api/contact/:id` | Admin | — | `200 { message }` |
 | `POST /api/orders` | Auth | `{ name?, phone, address, items: [{ productId, quantity }] }` | `201 { message, orderId }` |
 | `GET /api/orders` | Auth (own orders only, customers and admins) | — | `200 Order[]` (newest first) |
 | `GET /api/orders/all` | Admin | — | `200 Order[]` (all orders, newest first) |
 | `PUT /api/orders/:orderId` | Admin | `{ status, notes? }` (`pending \| shipped \| delivered \| cancelled`) | `200 { message }` |
 
 > Note: `GET /api/orders` always returns only the authenticated caller's own orders (for both customers and admins). Admins listing every customer's orders must use `GET /api/orders/all`.
+
+### Catalog query parameters
+
+`GET /api/products` (all optional): `page` (1), `limit` (12, 1-48), `q`, `category` / `brand` (comma separated **slugs**, max 20), `minPrice`, `maxPrice` (`minPrice <= maxPrice`), `inStock=true`, `onSale=true`, `exclude=<productId>`, `sort` = `newest` (default) | `price_asc` | `price_desc` | `name_asc` | `name_desc` | `discount_desc`. `priceBounds` is the min/max price of the matches ignoring the price filters (`null` if nothing matches).
+
+`GET /api/products/manage` (admin): `page`, `limit` (20, 1-100), `q`, `category`, `brand` (slugs), `availability` = `all` | `available` | `unavailable`, `stock` = `all` | `low` (1-5) | `out`, `sort` = `newest` | `name_asc` | `name_desc` | `price_asc` | `price_desc` | `stock_asc`. `summary` always counts the whole collection.
+
+## Step 2 migration (existing databases)
+
+1. **Back up first**: `mongodump --uri "<your MONGO_URL>" --out ./backup-before-step2`
+2. **Dry run** (writes nothing, prints the mapping table): `npm run migrate:step2` (remote hosts need `-- --yes`)
+3. **Apply**: `npm run migrate:step2 -- --apply` (add `--yes` for a remote host)
+4. A second `--apply` reports `total changes : 0`.
+
+It maps legacy categories (`CPU`->Processors, `RAM`->Memory, `Storage Devices`->Storage, `Cooling Solutions`->Cooling, `Computer Cases`->Cases, `Mouse and Keyboards`->Peripherals, `Computers`->Desktops), creates a category for every unknown value, merges brand spelling variants, ensures `Generic`, and sets `specs: []`.
+
+## Breaking changes in Step 2
+
+- `GET /api/products` returns a paginated envelope instead of an array and never returns unavailable products (admins use `GET /api/products/manage`).
+- `category` and `brand` must exist in the Category/Brand collections when creating/updating products; stored values are canonical names.
+- `GET /api/products/search/:query` is deprecated.
 
 ## Security Notes
 
