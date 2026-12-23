@@ -1,6 +1,8 @@
 import Product from "../models/product.js";
 import Category from "../models/category.js";
 import Brand from "../models/brand.js";
+import Cart from "../models/cart.js";
+import Wishlist from "../models/wishlist.js";
 import { isAdmin } from "../middleware/auth.js";
 import { HttpError } from "../utils/httpError.js";
 import { escapeRegex } from "../utils/slug.js";
@@ -57,6 +59,11 @@ export async function deleteProduct(req, res) {
   if (result.deletedCount === 0) {
     throw new HttpError(404, "product not found");
   }
+
+  await Promise.all([
+    Cart.updateMany({}, { $pull: { items: { productId } } }),
+    Wishlist.updateMany({}, { $pull: { items: { productId } } }),
+  ]);
 
   res.json({
     message: "product deleted successfully",
