@@ -29,6 +29,10 @@ export const RATE_LIMITS = Object.freeze({
     windowMs: FIFTEEN_MINUTES_MS,
     limit: 10,
   }),
+  CONTACT: Object.freeze({
+    windowMs: ONE_HOUR_MS,
+    limit: 5,
+  }),
 });
 
 const RATE_LIMIT_MESSAGE = Object.freeze({
@@ -73,6 +77,8 @@ export const googleLoginLimiter = createLimiter(RATE_LIMITS.GOOGLE_LOGIN, {
 });
 
 export const registerLimiter = createLimiter(RATE_LIMITS.REGISTER);
+
+export const contactLimiter = createLimiter(RATE_LIMITS.CONTACT);
 
 export const sendOtpLimiter = createLimiter(RATE_LIMITS.SEND_OTP, {
   keyGenerator: ipAndEmailKeyGenerator,

@@ -2,6 +2,7 @@ import express from "express";
 import {
   createProduct,
   getAllProducts,
+  getManagedProducts,
   deleteProduct,
   updateProduct,
   getProductById,
@@ -13,10 +14,13 @@ import {
   productCreateSchema,
   productUpdateSchema,
 } from "../validators/productValidators.js";
+import { catalogQuerySchema, manageQuerySchema } from "../validators/catalogValidators.js";
 
 const productRouter = express.Router();
 
-productRouter.get("/", getAllProducts);
+// Literal routes first, `/:productId` last.
+productRouter.get("/", validate(catalogQuerySchema), getAllProducts);
+productRouter.get("/manage", requireAdmin, validate(manageQuerySchema), getManagedProducts);
 productRouter.get("/search/:query", searchProducts);
 productRouter.get("/:productId", getProductById);
 productRouter.post("/", requireAdmin, validate(productCreateSchema), createProduct);

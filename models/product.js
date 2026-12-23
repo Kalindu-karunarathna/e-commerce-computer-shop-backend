@@ -62,11 +62,28 @@ const productSchema = new mongoose.Schema(
       type: Boolean,
       default: true,
     },
+    specs: {
+      type: [
+        new mongoose.Schema(
+          {
+            key: { type: String, required: true, trim: true, maxlength: 50 },
+            value: { type: String, required: true, trim: true, maxlength: 200 },
+          },
+          { _id: false }
+        ),
+      ],
+      default: [],
+    },
   },
   {
     timestamps: true,
   }
 );
+
+// Catalog query indexes (category/brand hold canonical names).
+productSchema.index({ isAvailable: 1, category: 1, price: 1 });
+productSchema.index({ isAvailable: 1, brand: 1 });
+productSchema.index({ isAvailable: 1, createdAt: -1 });
 
 const Product = mongoose.model("Product", productSchema);
 
