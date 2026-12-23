@@ -1,0 +1,36 @@
+import express from "express";
+import morgan from "morgan";
+import { env } from "./config/env.js";
+import { getDbStatus } from "./config/db.js";
+import { applySecurityMiddleware } from "./middleware/security.js";
+import { globalLimiter } from "./middleware/rateLimiters.js";
+import { attachUser } from "./middleware/auth.js";
+import { notFound, errorHandler } from "./middleware/errorHandler.js";
+import userRouter from "./routes/userRoutes.js";
+import productRouter from "./routes/productRouter.js";
+import orderRouter from "./routes/orderRouter.js";
+
+const app = express();
+
+applySecurityMiddleware(app);
+app.use(morgan(env.NODE_ENV === "production" ? "combined" : "dev"));
+app.use(globalLimiter);
+
+app.get("/api/health", (req, res) => {
+  res.json({
+    status: "ok",
+    db: getDbStatus(),
+    uptime: Math.floor(process.uptime()),
+  });
+});
+
+app.use(attachUser);
+
+app.use("/api/users", userRouter);
+app.use("/api/products", productRouter);
+app.use("/api/orders", orderRouter);
+
+app.use(notFound);
+app.use(errorHandler);
+
+export default app;

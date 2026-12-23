@@ -1,178 +1,90 @@
-import Product from "../models/product.js"
-import { isAdmin } from "./userControllers.js"
+import Product from "../models/product.js";
+import { isAdmin } from "../middleware/auth.js";
+import { HttpError } from "../utils/httpError.js";
 
+const MAX_SEARCH_QUERY_LENGTH = 100;
+const SEARCH_RESULT_LIMIT = 50;
 
-//function for create product
-export function createProduct(req,res){
-
-    //if user is not a admin, then not allowed for create products
-    //isAdmin() is a function create in userControllers.js
-    if(!isAdmin(req)){
-        res.status(403).json({
-            message : "Forbidden"
-        })
-        return
-    }
-
-    const product = new Product(req.body) //create product object
-
-    product.save().then( //save product in database
-        ()=>{
-            res.json({
-                message : "product save successfully."
-            })
-        }).catch(       //detect if there is any failure or error in server while save product
-            (error)=>{
-                console.log(error)
-                res.status(500).json({
-                    message : "error creating product",
-                    error : error.message,
-                    
-                })
-            }
-        )
-    
+function escapeRegex(value) {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
-
-//function for get products
-export function getAllProducts(req,res){
-
-    if(isAdmin(req)){   //get products for admin
-        Product.find().then(
-            (products)=>{
-                res.json(products)
-            }
-        ).catch(    //detect error in server
-            (error)=>{
-                res.status(500).json({
-                    message:"error fetching products",
-                    error:error.message
-                })
-            }
-        )
-    }
-    //get products for users
-    else{
-        Product.find({isAvailable : true}).then(
-            (products)=>{
-                res.json(products)
-            }
-        ).catch(    //detect error in server
-            (error)=>{
-                res.status(500).json({
-                    message:"error fetching products",
-                    error:error.message
-                })
-            }
-        )
-    }
+export async function createProduct(req, res) {
+  const product = new Product(req.body);
+  await product.save();
+  res.status(201).json({
+    message: "product save successfully.",
+  });
 }
 
-
-//function for delete products 
-export function deleteProduct(req,res){
-    //check whether only admin is try to delete products
-    if(!isAdmin(req)){
-        res.status(403).json({
-            message : "only admin can delete products"
-        })
-        return
-    }
-
-    const productId = req.params.productId //req.params.productId means,in req url, value attach to productId variable
-
-    Product.deleteOne({productId:productId}).then(
-        ()=>{
-            res.json({
-                message : "product deleted successfully"
-            })
-        }
-    )
+// TODO(Step 2): Add pagination, category/brand/price filters, and sorting
+// TODO(Step 6): Include aggregated product rating summary from reviews
+export async function getAllProducts(req, res) {
+  const filter = isAdmin(req) ? {} : { isAvailable: true };
+  const products = await Product.find(filter);
+  res.json(products);
 }
 
+export async function deleteProduct(req, res) {
+  const { productId } = req.params;
+  const result = await Product.deleteOne({ productId });
 
-//function for update product
-export function updateProduct(req,res){
-    if(!isAdmin(req)){
-        res.status(403).json({
-            message : "only admin can update products"
-        })
-        return
-    }
+  if (result.deletedCount === 0) {
+    throw new HttpError(404, "product not found");
+  }
 
-    const productId = req.params.productId
-
-    Product.updateOne({productId:productId},req.body).then(
-        ()=>{
-            res.json({
-                message : "product update successfully"
-            })
-        }
-    )
-
+  res.json({
+    message: "product deleted successfully",
+  });
 }
 
+export async function updateProduct(req, res) {
+  const { productId } = req.params;
+  const result = await Product.updateOne(
+    { productId },
+    { $set: req.body },
+    { runValidators: true }
+  );
 
-//function for get product
-export function getProductById(req,res){
-    const productId = req.params.productId
+  if (result.matchedCount === 0) {
+    throw new HttpError(404, "product not found");
+  }
 
-    Product.findOne({productId:productId}).then(
-        (product)=>{
-            if(product==null){
-                res.status(404).json({
-                    message : "product not found"
-                })
-            }
-            else{
-                if(product.isAvailable){
-                    res.json(product)
-                }
-                else{
-                    if(isAdmin(req)){
-                        res.json(product)
-                    }
-                    else{
-                        res.status(404).json({
-                            message:"product not found"
-                        })
-                    }
-                }
-            }
-        }
-    ).catch(
-        (error)=>{
-            res.status(500).json({
-                message : "error fetching product",
-                error : error.message
-            })
-        }
-    )
-} 
+  res.json({
+    message: "product update successfully",
+  });
+}
 
+export async function getProductById(req, res) {
+  const { productId } = req.params;
+  const product = await Product.findOne({ productId });
 
-export async function searchProducts(req,res){
-    const query = req.params.query;
+  if (!product || (!product.isAvailable && !isAdmin(req))) {
+    throw new HttpError(404, "product not found");
+  }
 
-    try{
-        const products = await Product.find(
-            {
-                $or:[
-                    {name : {$regex:query, $options:"i"}},
-                    {altNames:{$elemMatch : {$regex:query,$options:"i"}}}
-                ],
-                
-                isAvailable:true
-            }
-        )
-        return res.json(products);
+  res.json(product);
+}
 
-    }catch(err){
-        res.status(500).json({
-            message : "error searching products!",
-            error : err.message
-        })
-        console.log("Search error:", err);
-    }
+export async function searchProducts(req, res) {
+  const rawQuery = typeof req.params.query === "string" ? req.params.query.trim() : "";
+
+  if (!rawQuery || rawQuery.length > MAX_SEARCH_QUERY_LENGTH) {
+    throw new HttpError(
+      400,
+      `search query must be between 1 and ${MAX_SEARCH_QUERY_LENGTH} characters`
+    );
+  }
+
+  const escapedQuery = escapeRegex(rawQuery);
+
+  const products = await Product.find({
+    $or: [
+      { name: { $regex: escapedQuery, $options: "i" } },
+      { altNames: { $elemMatch: { $regex: escapedQuery, $options: "i" } } },
+    ],
+    isAvailable: true,
+  }).limit(SEARCH_RESULT_LIMIT);
+
+  res.json(products);
 }
