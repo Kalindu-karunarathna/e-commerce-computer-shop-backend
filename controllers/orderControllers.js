@@ -1,126 +1,127 @@
 import Order from "../models/order.js";
-import Product from "../models/product.js";
+import { CUSTOMER_CANCELLABLE, ORDER_STATUSES } from "../constants/orderStatus.js";
+import { isAdmin } from "../middleware/auth.js";
+import { escapeRegex } from "../utils/slug.js";
 import { HttpError } from "../utils/httpError.js";
+import {
+  cancelOrder,
+  placeOrder,
+  updateOrderStatusAdmin,
+} from "../services/orderService.js";
+import { orderToJSON } from "../services/orderView.js";
 
 export async function createOrder(req, res) {
-  // TODO(Step 3): Replace race-prone orderId generation with an atomic counter collection
-  const latestOrder = await Order.findOne().sort({ date: -1 });
-
-  let orderId = "ORD000001";
-
-  if (latestOrder != null) {
-    const latestOrderId = latestOrder.orderId;
-    const latestOrderNumberString = latestOrderId.replace("ORD", "");
-    const latestOrderNumber = parseInt(latestOrderNumberString, 10);
-
-    const newOrderNumber = latestOrderNumber + 1;
-    const newOrderNumberString = newOrderNumber.toString().padStart(6, "0");
-
-    orderId = "ORD" + newOrderNumberString;
-  }
-
-  const items = [];
-  let total = 0;
-
-  for (let i = 0; i < req.body.items.length; i++) {
-    const requestedItem = req.body.items[i];
-    const product = await Product.findOne({
-      productId: requestedItem.productId,
-    });
-
-    if (product == null) {
-      throw new HttpError(
-        400,
-        `product with id ${requestedItem.productId} not found.`
-      );
-    }
-
-    if (product.isAvailable === false) {
-      throw new HttpError(
-        400,
-        `product with id ${requestedItem.productId} is not available.`
-      );
-    }
-
-    // TODO(Step 3): Validate product stock availability before placing order
-    /* if(product.stock<req.body.items[i].quantity){
-        return res.status(400).json({
-            message:`Only ${product.stock} items available for product id ${req.body.items[i].productId}`
-        })
-    } */
-
-    items.push({
-      productId: product.productId,
-      name: product.name,
-      price: product.price,
-      quantity: requestedItem.quantity,
-      image: product.images[0],
-    });
-    total += product.price * requestedItem.quantity;
-  }
-
-  const name = req.body.name || `${req.user.firstName} ${req.user.lastName}`;
-
-  const newOrder = new Order({
-    orderId,
-    email: req.user.email,
-    name,
-    address: req.body.address,
-    total,
-    items,
-    phone: req.body.phone,
-  });
-
-  await newOrder.save();
-
-  // TODO(Step 3): Atomically decrement product stock when order is placed
-  /* for(let i=0;i<items.length;i++){
-      await Product.updateOne(
-          {productId:items[i].productId},
-          {$inc:{stock:-items[i].quantity}}
-      )
-  } */
-
-  // TODO(Step 4): Integrate payment processing and send order confirmation email
-
+  const order = await placeOrder(req.user, req.body);
   res.status(201).json({
     message: "order placed successfully",
-    orderId,
+    orderId: order.orderId,
+    order: orderToJSON(order, req.user),
   });
 }
 
-// TODO(Step 2/3): pagination
 export async function getOrders(req, res) {
-  const orders = await Order.find({ email: req.user.email }).sort({ date: -1 });
-  res.json(orders);
+  const { page, limit, status } = req.validatedQuery;
+  const filter = { email: req.user.email };
+  if (status) filter.status = status;
+
+  const [docs, total] = await Promise.all([
+    Order.find(filter)
+      .sort({ date: -1, _id: -1 })
+      .skip((page - 1) * limit)
+      .limit(limit)
+      .lean(),
+    Order.countDocuments(filter),
+  ]);
+
+  res.json({
+    items: docs.map((doc) => orderToJSON(doc, req.user)),
+    page,
+    limit,
+    total,
+    totalPages: Math.ceil(total / limit),
+  });
 }
 
-// TODO(Step 2/3): pagination
 export async function getAllOrders(req, res) {
-  const orders = await Order.find().sort({ date: -1 });
-  res.json(orders);
+  const { page, limit, status, q } = req.validatedQuery;
+  const filter = {};
+  if (status) filter.status = status;
+  if (q) {
+    const rx = new RegExp(escapeRegex(q), "i");
+    filter.$or = [
+      { orderId: rx },
+      { email: rx },
+      { name: rx },
+      { phone: rx },
+    ];
+  }
+
+  const [docs, total, countRows] = await Promise.all([
+    Order.find(filter)
+      .sort({ date: -1, _id: -1 })
+      .skip((page - 1) * limit)
+      .limit(limit)
+      .lean(),
+    Order.countDocuments(filter),
+    Order.aggregate([{ $group: { _id: "$status", count: { $sum: 1 } } }]),
+  ]);
+
+  const counts = Object.fromEntries(ORDER_STATUSES.map((s) => [s, 0]));
+  for (const row of countRows) {
+    if (row._id in counts) counts[row._id] = row.count;
+  }
+
+  res.json({
+    items: docs.map((doc) => orderToJSON(doc, req.user)),
+    page,
+    limit,
+    total,
+    totalPages: Math.ceil(total / limit),
+    counts,
+  });
+}
+
+export async function getOrderById(req, res) {
+  const { orderId } = req.params;
+  const order = await Order.findOne({ orderId }).lean();
+
+  if (!order || (!isAdmin(req) && order.email !== req.user.email)) {
+    throw new HttpError(404, "order not found");
+  }
+
+  res.json(orderToJSON(order, req.user));
+}
+
+export async function cancelOrderByCustomer(req, res) {
+  const { orderId } = req.params;
+  const reason = req.body.reason ?? "";
+
+  const order = await cancelOrder({
+    orderId,
+    by: "customer",
+    allowedFrom: CUSTOMER_CANCELLABLE,
+    ownerEmail: req.user.email,
+    reason,
+  });
+
+  res.json({
+    message: "order cancelled",
+    order: orderToJSON(order, req.user),
+  });
 }
 
 export async function UpdateOrderStatus(req, res) {
   const { orderId } = req.params;
   const { status, notes } = req.body;
 
-  const updateFields = { status };
-  if (notes !== undefined) {
-    updateFields.notes = notes;
-  }
-
-  const result = await Order.updateOne(
-    { orderId },
-    { $set: updateFields },
-    { runValidators: true }
-  );
-
-  if (result.matchedCount === 0) {
-    throw new HttpError(404, "order not found");
-  }
+  const order = await updateOrderStatusAdmin({
+    orderId,
+    nextStatus: status,
+    notes,
+  });
 
   res.json({
-    message: "order updated succesfully",
+    message: "order updated successfully",
+    order: orderToJSON(order, req.user),
   });
 }
