@@ -11,6 +11,7 @@ import productRouter from "./routes/productRouter.js";
 import orderRouter from "./routes/orderRouter.js";
 import categoryRouter from "./routes/categoryRoutes.js";
 import brandRouter from "./routes/brandRoutes.js";
+import contactRouter from "./routes/contactRoutes.js";
 
 const app = express();
 
@@ -33,6 +34,7 @@ app.use("/api/products", productRouter);
 app.use("/api/orders", orderRouter);
 app.use("/api/categories", categoryRouter);
 app.use("/api/brands", brandRouter);
+app.use("/api/contact", contactRouter);
 
 app.use(notFound);
 app.use(errorHandler);
