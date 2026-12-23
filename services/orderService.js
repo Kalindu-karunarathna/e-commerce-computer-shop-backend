@@ -235,8 +235,9 @@ export async function cancelOrder({
     );
   }
 
-  // Restore stock once with a single bulkWrite; missing/deleted products match 0 docs safely.
-  if (!claimed.stockRestored && claimed.items.length > 0) {
+  // Restore stock only when `stockRestored === false` (Step 3+ orders that actually decremented stock).
+  // Missing/null/true means no stock is owed back (e.g. legacy pre-Step 3 orders or already restored).
+  if (claimed.stockRestored === false && claimed.items.length > 0) {
     try {
       await Product.bulkWrite(
         claimed.items.map((item) => ({

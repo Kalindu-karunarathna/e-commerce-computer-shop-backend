@@ -131,7 +131,6 @@ const orderSchema = new mongoose.Schema(
     },
     stockRestored: {
       type: Boolean,
-      default: false,
     },
   },
   {

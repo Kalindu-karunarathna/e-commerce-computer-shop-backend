@@ -42,7 +42,8 @@ async function main() {
   try {
     const ops = [];
     let ordersToBackfill = 0;
-    let cancelledMarkedRestored = 0;
+    let legacyMarkedNoStockOwed = 0;
+    let repairedLegacyStockRestored = 0;
     let historiesBackfilled = 0;
     let subtotalsBackfilled = 0;
 
@@ -81,9 +82,17 @@ async function main() {
       }
 
       if (order.stockRestored === undefined || order.stockRestored === null) {
-        const isCancelled = order.status === "cancelled";
-        $set.stockRestored = isCancelled;
-        if (isCancelled) cancelledMarkedRestored += 1;
+        $set.stockRestored = true;
+        legacyMarkedNoStockOwed += 1;
+      } else if (
+        order.status !== "cancelled" &&
+        order.stockRestored === false &&
+        Array.isArray(order.statusHistory) &&
+        order.statusHistory.length === 1 &&
+        order.statusHistory[0]?.note === "Migrated from before status tracking"
+      ) {
+        $set.stockRestored = true;
+        repairedLegacyStockRestored += 1;
       }
 
       if (order.cancelledAt === undefined) $set.cancelledAt = null;
@@ -104,10 +113,11 @@ async function main() {
     console.info(dry ? "\nDRY RUN – nothing written" : "\nAPPLYING changes");
 
     console.info("\nMigration plan:");
-    console.info(`  Orders needing backfill            : ${ordersToBackfill}`);
-    console.info(`    - subtotal backfilled            : ${subtotalsBackfilled}`);
-    console.info(`    - statusHistory backfilled       : ${historiesBackfilled}`);
-    console.info(`    - cancelled stockRestored -> true: ${cancelledMarkedRestored}`);
+    console.info(`  Orders needing backfill                  : ${ordersToBackfill}`);
+    console.info(`    - subtotal backfilled                  : ${subtotalsBackfilled}`);
+    console.info(`    - statusHistory backfilled             : ${historiesBackfilled}`);
+    console.info(`    - legacy orders marked as no stock owed: ${legacyMarkedNoStockOwed}`);
+    console.info(`    - legacy orders repaired (stockRestored): ${repairedLegacyStockRestored}`);
     if (willSeedCounter) {
       console.info(`  Order counter (${ORDER_COUNTER_ID})              : seed at seq=${highestOrderNum}`);
     } else {

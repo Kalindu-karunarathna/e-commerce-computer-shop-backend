@@ -213,7 +213,9 @@ All delivery-fee calculation flows through `services/deliveryFee.js#calculateDel
 3. **Apply** (before deploying the new Step 3 backend/frontend): `npm run migrate:step3 -- --apply` (add `--yes` for a remote host)
 4. Re-run `--apply` to confirm `total changes : 0`.
 
-It backfills legacy orders with `subtotal`, `deliveryFee: 0`, `deliveryFeeMethod: "flat"`, a baseline `statusHistory` entry, and `stockRestored: true` for already-cancelled legacy orders; seeds the atomic `order` counter from the highest existing `ORD######` id without lowering an existing counter; and ensures indexes on `Cart`, `Wishlist`, `Counter`, and `Order`.
+It backfills legacy orders with `subtotal`, `deliveryFee: 0`, `deliveryFeeMethod: "flat"`, a baseline `statusHistory` entry, and `stockRestored: true`; seeds the atomic `order` counter from the highest existing `ORD######` id without lowering an existing counter; and ensures indexes on `Cart`, `Wishlist`, `Counter`, and `Order`.
+
+**Legacy `stockRestored` semantics**: Orders created before Step 3 never decremented product stock, so the migration marks all legacy orders (regardless of status) with `stockRestored: true` ("no stock owed") and also repairs any non-cancelled legacy orders that an earlier run marked `stockRestored: false`. Cancellation restores stock only when `stockRestored === false` (set explicitly on new Step 3+ orders), preventing stock inflation if a legacy order is later cancelled.
 
 ## Breaking changes in Step 3
 
