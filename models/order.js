@@ -1,5 +1,11 @@
 import mongoose from "mongoose";
 import { ORDER_STATUSES } from "../constants/orderStatus.js";
+import {
+  PAYMENT_LOG_ACTORS,
+  PAYMENT_LOG_EVENTS,
+  PAYMENT_METHODS,
+  PAYMENT_STATUSES,
+} from "../constants/payment.js";
 
 const statusHistorySchema = new mongoose.Schema(
   {
@@ -27,6 +33,47 @@ const statusHistorySchema = new mongoose.Schema(
   { _id: false }
 );
 
+const paymentLogSchema = new mongoose.Schema(
+  {
+    at: {
+      type: Date,
+      required: true,
+      default: Date.now,
+    },
+    event: {
+      type: String,
+      required: true,
+      enum: PAYMENT_LOG_EVENTS,
+    },
+    by: {
+      type: String,
+      required: true,
+      enum: PAYMENT_LOG_ACTORS,
+    },
+    note: {
+      type: String,
+      default: "",
+      maxlength: 300,
+    },
+  },
+  { _id: false }
+);
+
+const emailSentSchema = new mongoose.Schema(
+  {
+    type: {
+      type: String,
+      required: true,
+    },
+    at: {
+      type: Date,
+      required: true,
+      default: Date.now,
+    },
+  },
+  { _id: false }
+);
+
 const orderSchema = new mongoose.Schema(
   {
     orderId: {
@@ -47,6 +94,11 @@ const orderSchema = new mongoose.Schema(
     address: {
       type: String,
       required: true,
+    },
+    city: {
+      type: String,
+      trim: true,
+      maxlength: 60,
     },
     date: {
       type: Date,
@@ -126,11 +178,51 @@ const orderSchema = new mongoose.Schema(
     },
     cancelledBy: {
       type: String,
-      enum: ["customer", "admin", null],
+      enum: ["customer", "admin", "system", null],
       default: null,
     },
     stockRestored: {
       type: Boolean,
+    },
+    paymentMethod: {
+      type: String,
+      enum: PAYMENT_METHODS,
+    },
+    paymentStatus: {
+      type: String,
+      enum: PAYMENT_STATUSES,
+    },
+    paymentChannel: {
+      type: String,
+      default: "",
+    },
+    paymentReference: {
+      type: String,
+      default: "",
+    },
+    paymentExpiresAt: {
+      type: Date,
+      default: null,
+    },
+    paidAt: {
+      type: Date,
+      default: null,
+    },
+    paymentAttempts: {
+      type: Number,
+      default: 0,
+    },
+    paymentRefs: {
+      type: [String],
+      default: [],
+    },
+    paymentLog: {
+      type: [paymentLogSchema],
+      default: [],
+    },
+    emailsSent: {
+      type: [emailSentSchema],
+      default: [],
     },
   },
   {
@@ -140,6 +232,13 @@ const orderSchema = new mongoose.Schema(
 
 orderSchema.index({ email: 1, date: -1 });
 orderSchema.index({ status: 1, date: -1 });
+orderSchema.index({ paymentStatus: 1, date: -1 });
+orderSchema.index({
+  paymentMethod: 1,
+  status: 1,
+  paymentStatus: 1,
+  paymentExpiresAt: 1,
+});
 
 const Order = mongoose.model("Order", orderSchema);
 
