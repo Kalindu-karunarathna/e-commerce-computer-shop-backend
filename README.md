@@ -37,9 +37,17 @@ All runtime variables are validated at startup in `config/env.js`. The server ex
 | `JWT_EXPIRES_IN` | No | `7d` | JWT lifetime (e.g. `7d`, `24h`). |
 | `CORS_ORIGINS` | No | `http://localhost:5173` | Comma-separated list of allowed frontend origins. |
 | `TRUST_PROXY` | No | `0` | Reverse proxy hops to trust (set to `1` behind Render/Railway/Nginx). |
-| `EMAIL_USER` | Production only | `""` | Gmail address used to send OTP emails. |
+| `EMAIL_USER` | Production only | `""` | Gmail address used to send OTP and order emails. |
 | `GMAIL_APP_PASSWORD` | Production only | `""` | Gmail App Password for SMTP authentication. |
 | `OTP_SECRET` | No | `JWT_KEY` | HMAC-SHA256 secret for hashing OTP codes. |
+| `FRONTEND_URL` | No | First `CORS_ORIGINS` entry | Public frontend base URL (no trailing slash) for order email links and PayHere return/cancel URLs. |
+| `PUBLIC_API_URL` | When PayHere enabled | `""` | Public backend base URL **without** `/api` for PayHere `notify_url` (must be `https://` in production). |
+| `PAYHERE_MERCHANT_ID` | When PayHere enabled | `""` | PayHere Merchant ID (sandbox or live). |
+| `PAYHERE_MERCHANT_SECRET` | When PayHere enabled | `""` | PayHere Merchant Secret for your registered domain (server-side only). |
+| `PAYHERE_SANDBOX` | No | `true` | `true` for PayHere sandbox (`sandbox.payhere.lk`), `false` for live (`www.payhere.lk`). |
+| `PAYMENT_WINDOW_MINUTES` | No | `30` | Minutes an unpaid PayHere order stays open before automatic cancellation (`10–1440`). |
+| `SHOP_NAME` | No | `Computech` | Shop display name used in emails and PayHere checkout items (max 60 chars). |
+| `ADMIN_NOTIFY_EMAIL` | No | `""` | Optional shop email receiving new-order, refund-due, and chargeback alerts. |
 | `SEED_ADMIN_EMAIL` | Seed script only | — | Email address for the seeded admin account (leave empty in `.env.example`; set before seeding). |
 | `SEED_ADMIN_PASSWORD` | Seed script only | — | Password (10–72 chars, cannot be a weak default or match the email local part; set before seeding). |
 
@@ -52,6 +60,7 @@ All runtime variables are validated at startup in `config/env.js`. The server ex
 | `npm run seed` | Seed the admin user, canonical categories/brands and 32 sample products (idempotent, non-destructive). |
 | `npm run migrate:step2 -- [--apply] [--yes]` | Step 2 catalog migration (dry run by default). |
 | `npm run migrate:step3 -- [--apply] [--yes]` | Step 3 cart/orders migration (dry run by default). |
+| `npm run migrate:step4 -- [--apply] [--yes]` | Step 4 payments & emails migration (dry run by default). |
 
 ## Creating the First Admin
 
@@ -186,14 +195,86 @@ All JSON error responses follow:
 | `GET /api/wishlist` | Auth | — | `200 { items, productIds, total }` (newest first, hydrated with derived fields) |
 | `POST /api/wishlist/:productId` | Auth | — | `200 { message, productIds }` (`404` missing/unavailable, `409` full at 200) |
 | `DELETE /api/wishlist/:productId` | Auth | — | `200 { message, productIds }` (idempotent) |
-| `POST /api/orders` | Auth (15 / hour / user) | `{ name?, phone, address, notes? }` (uses server cart) | `201 { message, orderId, order }` (`400` empty cart, `409` stock conflict) |
+| `GET /api/payments/methods` | Public | — | `200 { methods: [cod, payhere], paymentWindowMinutes }` |
+| `POST /api/payments/payhere/:orderId/checkout` | Auth (owner only; 10 / 15 min) | — | `200 { actionUrl, fields, expiresAt }` (`503` if disabled, `409` if paid/expired/non-PayHere) |
+| `POST /api/payments/payhere/notify` | Public (PayHere server-to-server, `x-www-form-urlencoded`) | PayHere webhook fields | `200 OK` (text/plain) on valid signature; `400` on invalid merchant/signature/content-type |
+| `POST /api/orders` | Auth (15 / hour / user) | `{ name?, phone, address, city, notes?, paymentMethod }` (uses server cart) | `201 { message, orderId, order }` (`400` empty cart / PayHere disabled, `409` stock conflict) |
 | `GET /api/orders` | Auth (own orders only) | Query: `page` (1), `limit` (10, 1–50), `status?` | `200 { items, page, limit, total, totalPages }` (newest first) |
-| `GET /api/orders/all` | Admin | Query: `page` (1), `limit` (20, 1–100), `status?`, `q?` | `200 { items, page, limit, total, totalPages, counts }` (newest first) |
+| `GET /api/orders/all` | Admin | Query: `page` (1), `limit` (20, 1–100), `status?`, `paymentStatus?`, `paymentMethod?`, `q?` | `200 { items, page, limit, total, totalPages, counts, paymentCounts }` (newest first) |
 | `GET /api/orders/:orderId` | Auth (owner or admin) | — | `200 Order` (`404` for non-owners) |
 | `POST /api/orders/:orderId/cancel` | Auth (owner, `pending` only; 15 / hour) | `{ reason? }` (<=300) | `200 { message, order }` (`409` if no longer `pending`) |
-| `PUT /api/orders/:orderId` | Admin | `{ status, notes? }` (`pending \| processing \| shipped \| delivered \| cancelled`) | `200 { message, order }` (`409` illegal transition) |
+| `PUT /api/orders/:orderId/payment` | Admin | `{ paymentStatus: "paid" \| "refunded", note }` (`note` 3–300) | `200 { message, order }` (`409` invalid transition / cancelled order) |
+| `PUT /api/orders/:orderId` | Admin | `{ status, notes? }` (`pending \| processing \| shipped \| delivered \| cancelled`) | `200 { message, order }` (`409` illegal transition or unpaid PayHere order) |
 
 > Note: `GET /api/orders` always returns only the authenticated caller's own orders (for both customers and admins). Admins listing every customer's orders must use `GET /api/orders/all`.
+
+## Payments & Order E-mails (Step 4)
+
+### Payment Architecture
+
+```text
+1. Customer places order: POST /api/orders { city, paymentMethod: "cod" | "payhere", ... }
+   - COD: stock decremented, order saved (unpaid), order_placed + admin_new_order emails sent.
+   - PayHere: stock decremented, order saved (unpaid, paymentExpiresAt = now + PAYMENT_WINDOW_MINUTES).
+
+2. PayHere checkout: POST /api/payments/payhere/:orderId/checkout
+   - Server increments paymentAttempts, generates ref "<orderId>-<attempt>", computes MD5 hash server-side.
+   - Browser submits an HTML form POST directly to actionUrl (sandbox.payhere.lk or www.payhere.lk).
+
+3. Server-to-server confirmation: POST /api/payments/payhere/notify (application/x-www-form-urlencoded)
+   - Server verifies merchant_id + constant-time MD5 signature + issued paymentRef + currency LKR + exact total.
+   - status_code 2 -> marks paid, sends payment_received + admin_new_order (or refund_due if already cancelled).
+   - return_url / cancel_url only redirect the browser back to the shop; the UI always reads status from the DB.
+```
+
+### PayHere Sandbox Setup Guide
+
+1. Create a PayHere Sandbox account at `https://sandbox.payhere.lk`.
+2. In **Settings -> Domains & Credentials**, add your frontend domain (PayHere validates the submitting page's domain via the `Referer` header — register `localhost` for local testing) and wait for approval (up to 24 hours).
+3. Copy your **Merchant ID** and **Merchant Secret** into `.env`:
+   - `PAYHERE_MERCHANT_ID=<your-sandbox-merchant-id>`
+   - `PAYHERE_MERCHANT_SECRET=<your-domain-secret>`
+   - `PAYHERE_SANDBOX=true`
+4. Expose your local backend over HTTPS using a tunnel (e.g. `ngrok http 3000`) because PayHere's `notify_url` cannot reach `localhost`, and set:
+   - `PUBLIC_API_URL=https://<your-ngrok-host>` (no trailing `/api`)
+   - `FRONTEND_URL=http://localhost:5173`
+5. Restart the backend and test with PayHere's documented sandbox cards (Visa `4916217501611292`, MasterCard `5307732125531191`, AMEX `346781005510225`, any name/CVV/future expiry). Without a public tunnel, admins can use `PUT /api/orders/:orderId/payment` ("Mark as paid") as a manual fallback.
+6. **Go-live checklist**: switch to live `PAYHERE_MERCHANT_ID` and `PAYHERE_MERCHANT_SECRET`, set `PAYHERE_SANDBOX=false`, and ensure `PUBLIC_API_URL` starts with `https://`.
+
+### Order E-mail Notifications
+
+E-mails are sent fire-and-forget after DB writes succeed (never blocking or failing API requests) and claimed atomically in `emailsSent` so each type is sent at most once per order:
+
+| Type | Recipient | Trigger |
+|---|---|---|
+| `order_placed` | Customer | COD order placed |
+| `payment_received` | Customer | PayHere order marked `paid` (webhook or admin manual) |
+| `order_processing` / `order_shipped` / `order_delivered` | Customer | Admin advances order status |
+| `order_cancelled` | Customer | Customer, admin, or system expiry cancellation (includes refund note when `refund_due`) |
+| `refund_completed` | Customer | Admin marks order `refunded` |
+| `admin_new_order` | `ADMIN_NOTIFY_EMAIL` | COD order placed or PayHere order paid |
+| `admin_refund_due` | `ADMIN_NOTIFY_EMAIL` | Paid PayHere order becomes `refund_due` |
+| `admin_chargeback` | `ADMIN_NOTIFY_EMAIL` | PayHere reports `status_code = -3` |
+
+### Payment-Window Expiry & Manual Refunds
+
+- **Expiry sweeper** (`services/paymentExpiry.js`): runs shortly after startup and every 2 minutes (disabled in `NODE_ENV=test`), atomically cancelling unpaid/failed PayHere orders past `paymentExpiresAt` with `cancelledBy: "system"` and restoring stock once.
+- **Manual refund procedure**: when a paid PayHere order is cancelled (or a late payment arrives after cancellation), `paymentStatus` converges to `refund_due` and `admin_refund_due` is e-mailed. Process the refund in the PayHere merchant portal, then call `PUT /api/orders/:orderId/payment` with `{ paymentStatus: "refunded", note: "..." }` to record it and send `refund_completed` to the customer.
+
+## Step 4 migration (existing databases)
+
+1. **Back up first**: `mongodump --uri "<your MONGO_URL>" --out ./backup-before-step4`
+2. **Dry run** (writes nothing, prints backfill counts): `npm run migrate:step4` (remote hosts need `-- --yes`)
+3. **Apply** (before deploying Step 4 backend/frontend): `npm run migrate:step4 -- --apply` (add `--yes` for a remote host)
+4. Re-run `--apply` to confirm `total changes : 0`.
+
+It backfills orders missing `paymentMethod` as `cod` (`paid` + `paidAt` when `delivered`, else `unpaid`), initializes payment tracking fields, leaves already-migrated orders untouched, and ensures the new payment/expiry indexes exist.
+
+## Breaking changes in Step 4
+
+- `POST /api/orders` now requires `city` (2–60 chars) and `paymentMethod` (`"cod" | "payhere"`).
+- Order objects include `city`, `paymentMethod`, `paymentStatus`, `paymentChannel`, `paymentExpiresAt`, `paidAt`, `canPay`, and (admin only) `paymentReference` / `paymentLog`; `cancelledBy` can be `"system"`.
+- Moving a `payhere` order to `processing`, `shipped`, or `delivered` is refused (`409`) until `paymentStatus === "paid"`.
 
 ### Stock, Cancellation & Delivery Fee Rules
 
@@ -258,15 +339,15 @@ It maps legacy categories (`CPU`->Processors, `RAM`->Memory, `Storage Devices`->
   - `POST /api/users/validate-otp`: `10 / 15 min` per IP + normalized email
   - `POST /api/contact`: `5 / hour` per IP
   - `POST /api/orders` & `POST /api/orders/:orderId/cancel`: `15 / hour` per user (falls back to IP)
+  - `POST /api/payments/payhere/:orderId/checkout`: `10 / 15 min` per user (falls back to IP)
 - **DB-Backed JWT Auth**: Tokens expire after `JWT_EXPIRES_IN` (default `7d`) and are re-verified against MongoDB on every request, so blocking a user or changing their role takes effect immediately.
 - **Credential & Password Hygiene**: Bcrypt password hashing (`cost 10`), global `toJSON` password stripping on `User`, uniform `401` login failures to avoid account enumeration, random unusable passwords for Google sign-up accounts, and verified-email enforcement on Google OAuth.
 - **OTP Hardening**: Cryptographically random 6-digit OTPs (`crypto.randomInt`), HMAC-SHA256 storage, `crypto.timingSafeEqual` verification, 5-minute TTL index, 5-attempt lockout, silent 60-second resend cooldown (returns the same generic `200`), and non-enumerating responses even on mail transport errors.
 - **Input Validation & Injection Protection**: Strict Zod validation stripping unknown fields (`$set`-only updates), escaped regex search queries (max 100 chars, `.limit(50)`), server-side product price lookup during checkout, and no secret/token/body logging.
 
 ### Deferred to Later Steps
-- **Step 4**: Payment gateway integration and transactional order/account/contact emails.
 - **Step 6**: Product reviews and ratings.
 - **Step 7**: Coupons and discounts.
 - **Step 8**: Recommendation service.
 - **Step 9**: Automated unit and integration test suite (Supertest).
-- **Future**: Location-based delivery fee (`services/deliveryFee.js`), refresh tokens / HttpOnly cookie auth.
+- **Future**: PayHere Refund API / Retrieval API reconciliation, invoices/PDF, SMS, location-based delivery fee (`services/deliveryFee.js`), refresh tokens / HttpOnly cookie auth.
