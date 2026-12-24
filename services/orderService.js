@@ -2,9 +2,14 @@ import Cart from "../models/cart.js";
 import Order from "../models/order.js";
 import Product from "../models/product.js";
 import { ADMIN_CANCELLABLE, canTransition } from "../constants/orderStatus.js";
+import { PAYMENT_REQUIRED_STATUSES } from "../constants/payment.js";
+import { env } from "../config/env.js";
+import { isPayHereEnabled } from "../config/payments.js";
 import { restoreCart } from "./cartService.js";
 import { calculateDeliveryFee, roundMoney } from "./deliveryFee.js";
 import { nextOrderId } from "./orderCounter.js";
+import { notifyOrder } from "./orderEmails.js";
+import { paymentLogPush } from "./paymentLog.js";
 import { HttpError } from "../utils/httpError.js";
 
 const STOCK_CONFLICT_MESSAGE =
@@ -43,6 +48,13 @@ async function safeRestoreCart(userId, claimedItems, orderId = "unassigned") {
  * `options.saveOrder` is an optional injection hook used by tests to simulate persistence failures.
  */
 export async function placeOrder(user, body, { saveOrder } = {}) {
+  // 0. Reject disabled PayHere BEFORE touching the cart.
+  if (body.paymentMethod === "payhere" && !isPayHereEnabled()) {
+    throw new HttpError(400, "online payment is currently unavailable", [
+      { field: "paymentMethod", message: "online payment is currently unavailable" },
+    ]);
+  }
+
   // 1. Atomically claim and empty the cart. Concurrent double-clicks see an empty cart -> 400.
   const claimed = await Cart.findOneAndUpdate(
     { user: user.id },
@@ -118,7 +130,7 @@ export async function placeOrder(user, body, { saveOrder } = {}) {
   const { amount: deliveryFee, method: deliveryFeeMethod } = calculateDeliveryFee({
     subtotal,
     itemCount: orderItems.length,
-    destination: body.address,
+    destination: { address: body.address, city: body.city },
   });
   // TODO(Step 7): apply coupon discount before computing final total.
   const total = roundMoney(subtotal + deliveryFee);
@@ -129,6 +141,10 @@ export async function placeOrder(user, body, { saveOrder } = {}) {
     orderId = await nextOrderId();
     const now = new Date();
     const name = body.name || `${user.firstName} ${user.lastName}`.trim();
+    const paymentExpiresAt =
+      body.paymentMethod === "payhere"
+        ? new Date(now.getTime() + env.PAYMENT_WINDOW_MINUTES * 60 * 1000)
+        : null;
 
     const orderDoc = new Order({
       orderId,
@@ -136,6 +152,7 @@ export async function placeOrder(user, body, { saveOrder } = {}) {
       name,
       phone: body.phone,
       address: body.address,
+      city: body.city,
       notes: body.notes ?? "",
       date: now,
       subtotal,
@@ -156,6 +173,16 @@ export async function placeOrder(user, body, { saveOrder } = {}) {
       cancelReason: "",
       cancelledBy: null,
       stockRestored: false,
+      paymentMethod: body.paymentMethod,
+      paymentStatus: "unpaid",
+      paymentChannel: "",
+      paymentReference: "",
+      paymentExpiresAt,
+      paidAt: null,
+      paymentAttempts: 0,
+      paymentRefs: [],
+      paymentLog: [],
+      emailsSent: [],
     });
 
     if (typeof saveOrder === "function") {
@@ -164,7 +191,11 @@ export async function placeOrder(user, body, { saveOrder } = {}) {
       await orderDoc.save();
     }
 
-    // TODO(Step 4): create payment record / send confirmation e-mail here
+    if (body.paymentMethod === "cod") {
+      void notifyOrder("order_placed", orderDoc);
+      void notifyOrder("admin_new_order", orderDoc);
+    }
+
     return orderDoc;
   } catch (err) {
     await rollbackStockDecrements(decremented, orderId);

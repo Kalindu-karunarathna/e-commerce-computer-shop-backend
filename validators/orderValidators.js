@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { ORDER_STATUSES } from "../constants/orderStatus.js";
+import { PAYMENT_METHODS, PAYMENT_STATUSES } from "../constants/payment.js";
 
 const emptyToUndefined = (val) => (val === "" || val === null ? undefined : val);
 
@@ -20,11 +21,19 @@ export const orderCreateSchema = {
       .trim()
       .min(5, "address must be at least 5 characters")
       .max(300, "address must be at most 300 characters"),
+    city: z
+      .string({ error: "city is required" })
+      .trim()
+      .min(2, "city must be at least 2 characters")
+      .max(60, "city must be at most 60 characters"),
     notes: z
       .string()
       .trim()
       .max(500, "notes must be at most 500 characters")
       .optional(),
+    paymentMethod: z.enum(PAYMENT_METHODS, {
+      error: `paymentMethod must be one of: ${PAYMENT_METHODS.join(", ")}`,
+    }),
   }),
 };
 
