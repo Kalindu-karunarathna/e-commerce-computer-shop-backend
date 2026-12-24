@@ -1,6 +1,32 @@
 import mongoose from "mongoose";
 import { ORDER_STATUSES } from "../constants/orderStatus.js";
 
+const statusHistorySchema = new mongoose.Schema(
+  {
+    status: {
+      type: String,
+      required: true,
+      enum: ORDER_STATUSES,
+    },
+    at: {
+      type: Date,
+      required: true,
+      default: Date.now,
+    },
+    by: {
+      type: String,
+      required: true,
+      enum: ["system", "customer", "admin"],
+    },
+    note: {
+      type: String,
+      default: "",
+      maxlength: 300,
+    },
+  },
+  { _id: false }
+);
+
 const orderSchema = new mongoose.Schema(
   {
     orderId: {
@@ -26,6 +52,19 @@ const orderSchema = new mongoose.Schema(
       type: Date,
       required: true,
       default: Date.now,
+    },
+    subtotal: {
+      type: Number,
+      min: 0,
+    },
+    deliveryFee: {
+      type: Number,
+      min: 0,
+      default: 0,
+    },
+    deliveryFeeMethod: {
+      type: String,
+      default: "flat",
     },
     total: {
       type: Number,
@@ -72,6 +111,27 @@ const orderSchema = new mongoose.Schema(
         },
       },
     ],
+    statusHistory: {
+      type: [statusHistorySchema],
+      default: [],
+    },
+    cancelledAt: {
+      type: Date,
+      default: null,
+    },
+    cancelReason: {
+      type: String,
+      default: "",
+      maxlength: 300,
+    },
+    cancelledBy: {
+      type: String,
+      enum: ["customer", "admin", null],
+      default: null,
+    },
+    stockRestored: {
+      type: Boolean,
+    },
   },
   {
     timestamps: true,
@@ -79,6 +139,7 @@ const orderSchema = new mongoose.Schema(
 );
 
 orderSchema.index({ email: 1, date: -1 });
+orderSchema.index({ status: 1, date: -1 });
 
 const Order = mongoose.model("Order", orderSchema);
 

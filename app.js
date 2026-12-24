@@ -12,6 +12,8 @@ import orderRouter from "./routes/orderRouter.js";
 import categoryRouter from "./routes/categoryRoutes.js";
 import brandRouter from "./routes/brandRoutes.js";
 import contactRouter from "./routes/contactRoutes.js";
+import cartRouter from "./routes/cartRoutes.js";
+import wishlistRouter from "./routes/wishlistRoutes.js";
 
 const app = express();
 
@@ -35,6 +37,8 @@ app.use("/api/orders", orderRouter);
 app.use("/api/categories", categoryRouter);
 app.use("/api/brands", brandRouter);
 app.use("/api/contact", contactRouter);
+app.use("/api/cart", cartRouter);
+app.use("/api/wishlist", wishlistRouter);
 
 app.use(notFound);
 app.use(errorHandler);

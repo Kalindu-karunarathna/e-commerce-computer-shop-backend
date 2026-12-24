@@ -12,6 +12,7 @@
     "dev": "node --watch index.js",
     "seed": "node scripts/seed.js",
     "migrate:step2": "node scripts/migrate-step2.js",
+    "migrate:step3": "node scripts/migrate-step3.js",
     "test": "echo \"Error: no test specified\" && exit 1"
   },
   "author": "kalindu",

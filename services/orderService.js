@@ -1,0 +1,332 @@
+import Cart from "../models/cart.js";
+import Order from "../models/order.js";
+import Product from "../models/product.js";
+import { ADMIN_CANCELLABLE, canTransition } from "../constants/orderStatus.js";
+import { restoreCart } from "./cartService.js";
+import { calculateDeliveryFee, roundMoney } from "./deliveryFee.js";
+import { nextOrderId } from "./orderCounter.js";
+import { HttpError } from "../utils/httpError.js";
+
+const STOCK_CONFLICT_MESSAGE =
+  "some items are no longer available in the requested quantity";
+
+function stockIssueMessage(product) {
+  if (!product || !product.isAvailable) return "no longer available";
+  if (product.stock <= 0) return "out of stock";
+  return `only ${product.stock} left in stock`;
+}
+
+async function rollbackStockDecrements(decremented, orderId = "unassigned") {
+  for (const { productId, quantity } of decremented) {
+    try {
+      await Product.updateOne({ productId }, { $inc: { stock: quantity } });
+    } catch {
+      console.error(
+        `Failed to roll back stock decrement for order=${orderId} productId=${productId}`
+      );
+    }
+  }
+}
+
+async function safeRestoreCart(userId, claimedItems, orderId = "unassigned") {
+  try {
+    await restoreCart(userId, claimedItems);
+  } catch {
+    console.error(
+      `Failed to restore cart after failed order=${orderId} products=${claimedItems.map((i) => i.productId).join(",")}`
+    );
+  }
+}
+
+/**
+ * Places an order from the caller's server-side cart without multi-document transactions.
+ * `options.saveOrder` is an optional injection hook used by tests to simulate persistence failures.
+ */
+export async function placeOrder(user, body, { saveOrder } = {}) {
+  // 1. Atomically claim and empty the cart. Concurrent double-clicks see an empty cart -> 400.
+  const claimed = await Cart.findOneAndUpdate(
+    { user: user.id },
+    { $set: { items: [] } },
+    { new: false }
+  ).lean();
+
+  const claimedItems = claimed?.items ?? [];
+  if (claimedItems.length === 0) {
+    throw new HttpError(400, "your cart is empty");
+  }
+
+  // 2. Load referenced products in one query and validate availability & stock.
+  const productIds = claimedItems.map((i) => i.productId);
+  const products = await Product.find({ productId: { $in: productIds } })
+    .select("productId name price images stock isAvailable")
+    .lean();
+  const productMap = new Map(products.map((p) => [p.productId, p]));
+
+  const validationErrors = [];
+  for (const { productId, quantity } of claimedItems) {
+    const product = productMap.get(productId);
+    if (!product || !product.isAvailable || product.stock <= 0 || quantity > product.stock) {
+      validationErrors.push({
+        field: `items.${productId}`,
+        message: stockIssueMessage(product),
+      });
+    }
+  }
+
+  if (validationErrors.length > 0) {
+    await safeRestoreCart(user.id, claimedItems);
+    throw new HttpError(409, STOCK_CONFLICT_MESSAGE, validationErrors);
+  }
+
+  // 3. Atomic stock decrement per line with explicit compensation on any race failure.
+  const decremented = [];
+  const orderItems = [];
+
+  for (const { productId, quantity } of claimedItems) {
+    const decRes = await Product.updateOne(
+      { productId, isAvailable: true, stock: { $gte: quantity } },
+      { $inc: { stock: -quantity } }
+    );
+
+    if (decRes.modifiedCount === 0) {
+      await rollbackStockDecrements(decremented);
+      await safeRestoreCart(user.id, claimedItems);
+
+      const fresh = await Product.findOne({ productId })
+        .select("stock isAvailable")
+        .lean();
+      throw new HttpError(409, STOCK_CONFLICT_MESSAGE, [
+        { field: `items.${productId}`, message: stockIssueMessage(fresh) },
+      ]);
+    }
+
+    decremented.push({ productId, quantity });
+    const product = productMap.get(productId);
+    orderItems.push({
+      productId: product.productId,
+      name: product.name,
+      price: roundMoney(product.price),
+      quantity,
+      image: product.images?.[0] ?? "",
+    });
+  }
+
+  // 4. Compute totals from live product prices and delivery fee service.
+  const subtotal = roundMoney(
+    orderItems.reduce((sum, item) => sum + item.price * item.quantity, 0)
+  );
+  const { amount: deliveryFee, method: deliveryFeeMethod } = calculateDeliveryFee({
+    subtotal,
+    itemCount: orderItems.length,
+    destination: body.address,
+  });
+  // TODO(Step 7): apply coupon discount before computing final total.
+  const total = roundMoney(subtotal + deliveryFee);
+
+  // 5 & 6. Allocate atomic orderId and save order; roll back stock & cart if anything fails.
+  let orderId = "unassigned";
+  try {
+    orderId = await nextOrderId();
+    const now = new Date();
+    const name = body.name || `${user.firstName} ${user.lastName}`.trim();
+
+    const orderDoc = new Order({
+      orderId,
+      email: user.email,
+      name,
+      phone: body.phone,
+      address: body.address,
+      notes: body.notes ?? "",
+      date: now,
+      subtotal,
+      deliveryFee,
+      deliveryFeeMethod,
+      total,
+      status: "pending",
+      items: orderItems,
+      statusHistory: [
+        {
+          status: "pending",
+          at: now,
+          by: "system",
+          note: "Order placed",
+        },
+      ],
+      cancelledAt: null,
+      cancelReason: "",
+      cancelledBy: null,
+      stockRestored: false,
+    });
+
+    if (typeof saveOrder === "function") {
+      await saveOrder(orderDoc);
+    } else {
+      await orderDoc.save();
+    }
+
+    // TODO(Step 4): create payment record / send confirmation e-mail here
+    return orderDoc;
+  } catch (err) {
+    await rollbackStockDecrements(decremented, orderId);
+    await safeRestoreCart(user.id, claimedItems, orderId);
+    throw err;
+  }
+}
+
+/**
+ * Atomically cancels an order and restores stock exactly once.
+ * Used by both customer cancellation and admin status updates to "cancelled".
+ */
+export async function cancelOrder({
+  orderId,
+  by,
+  allowedFrom,
+  ownerEmail,
+  reason = "",
+  updateNotes,
+}) {
+  const now = new Date();
+  const filter = {
+    orderId,
+    status: { $in: allowedFrom },
+    ...(ownerEmail ? { email: ownerEmail } : {}),
+  };
+
+  const $set = {
+    status: "cancelled",
+    cancelledAt: now,
+    cancelReason: reason,
+    cancelledBy: by,
+  };
+  if (updateNotes !== undefined) {
+    $set.notes = updateNotes;
+  }
+
+  const claimed = await Order.findOneAndUpdate(
+    filter,
+    {
+      $set,
+      $push: {
+        statusHistory: {
+          status: "cancelled",
+          at: now,
+          by,
+          note: reason,
+        },
+      },
+    },
+    { new: true }
+  );
+
+  if (!claimed) {
+    const existing = await Order.findOne({ orderId }).select("email status").lean();
+    if (!existing || (ownerEmail && existing.email !== ownerEmail)) {
+      throw new HttpError(404, "order not found");
+    }
+    if (by === "customer") {
+      throw new HttpError(409, "this order can no longer be cancelled");
+    }
+    if (existing.status === "cancelled") {
+      throw new HttpError(409, "order is already cancelled");
+    }
+    throw new HttpError(
+      409,
+      `cannot change status from ${existing.status} to cancelled`
+    );
+  }
+
+  // Restore stock only when `stockRestored === false` (Step 3+ orders that actually decremented stock).
+  // Missing/null/true means no stock is owed back (e.g. legacy pre-Step 3 orders or already restored).
+  if (claimed.stockRestored === false && claimed.items.length > 0) {
+    try {
+      await Product.bulkWrite(
+        claimed.items.map((item) => ({
+          updateOne: {
+            filter: { productId: item.productId },
+            update: { $inc: { stock: item.quantity } },
+          },
+        })),
+        { ordered: false }
+      );
+      await Order.updateOne({ _id: claimed._id }, { $set: { stockRestored: true } });
+    } catch {
+      console.error(
+        `Failed to restore stock on cancel for order=${claimed.orderId} products=${claimed.items.map((i) => i.productId).join(",")}`
+      );
+    }
+  }
+
+  // TODO(Step 4): trigger cancellation e-mail and payment refund workflow here
+  return claimed;
+}
+
+/**
+ * Admin order status transition with conditional concurrency guard.
+ */
+export async function updateOrderStatusAdmin({ orderId, nextStatus, notes }) {
+  const existing = await Order.findOne({ orderId }).select("status").lean();
+  if (!existing) {
+    throw new HttpError(404, "order not found");
+  }
+
+  if (existing.status === nextStatus) {
+    throw new HttpError(409, `order is already ${existing.status}`);
+  }
+
+  if (!canTransition(existing.status, nextStatus)) {
+    throw new HttpError(
+      409,
+      `cannot change status from ${existing.status} to ${nextStatus}`
+    );
+  }
+
+  if (nextStatus === "cancelled") {
+    return cancelOrder({
+      orderId,
+      by: "admin",
+      allowedFrom: ADMIN_CANCELLABLE,
+      reason: notes ?? "",
+      updateNotes: notes,
+    });
+  }
+
+  const now = new Date();
+  const $set = { status: nextStatus };
+  if (notes !== undefined) {
+    $set.notes = notes;
+  }
+
+  const updated = await Order.findOneAndUpdate(
+    { orderId, status: existing.status },
+    {
+      $set,
+      $push: {
+        statusHistory: {
+          status: nextStatus,
+          at: now,
+          by: "admin",
+          note: notes ?? "",
+        },
+      },
+    },
+    { new: true }
+  );
+
+  if (!updated) {
+    // Another admin modified this order concurrently.
+    const fresh = await Order.findOne({ orderId }).select("status").lean();
+    if (!fresh) {
+      throw new HttpError(404, "order not found");
+    }
+    if (fresh.status === nextStatus) {
+      throw new HttpError(409, `order is already ${fresh.status}`);
+    }
+    throw new HttpError(
+      409,
+      `cannot change status from ${fresh.status} to ${nextStatus}`
+    );
+  }
+
+  // TODO(Step 4): send order status update e-mail here
+  return updated;
+}
