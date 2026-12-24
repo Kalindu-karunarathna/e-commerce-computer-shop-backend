@@ -1,5 +1,9 @@
 import { env } from "./config/env.js";
 import { connectDB, disconnectDB } from "./config/db.js";
+import {
+  startPaymentExpirySweeper,
+  stopPaymentExpirySweeper,
+} from "./services/paymentExpiry.js";
 import app from "./app.js";
 
 let server;
@@ -19,6 +23,7 @@ async function shutdown(signal) {
   forceExitTimer.unref();
 
   try {
+    stopPaymentExpirySweeper();
     if (server) {
       await new Promise((resolve, reject) => {
         server.close((err) => (err ? reject(err) : resolve()));
@@ -43,6 +48,7 @@ process.on("unhandledRejection", (reason) => {
 async function start() {
   try {
     await connectDB();
+    startPaymentExpirySweeper();
     server = app.listen(env.PORT, () => {
       console.info(`Server running on port ${env.PORT} (${env.NODE_ENV})`);
     });
