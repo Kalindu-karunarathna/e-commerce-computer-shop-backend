@@ -3,6 +3,56 @@ import { z } from "zod";
 
 dotenv.config({ quiet: true });
 
+const PAYHERE_SANDBOX_URL = "https://sandbox.payhere.lk/pay/checkout";
+const PAYHERE_LIVE_URL = "https://www.payhere.lk/pay/checkout";
+
+const emptyToUndefined = (val) => {
+  if (val === undefined || val === null) return undefined;
+  const trimmed = String(val).trim();
+  return trimmed === "" ? undefined : trimmed;
+};
+
+const optionalHttpUrl = (label) =>
+  z.preprocess(
+    emptyToUndefined,
+    z
+      .string()
+      .refine(
+        (val) => {
+          try {
+            const parsed = new URL(val);
+            return parsed.protocol === "http:" || parsed.protocol === "https:";
+          } catch {
+            return false;
+          }
+        },
+        { message: `${label} must be a valid http(s) URL` }
+      )
+      .transform((val) => val.replace(/\/+$/, ""))
+      .optional()
+  );
+
+const envBoolean = (defaultValue) =>
+  z.preprocess(
+    (val) => {
+      const cleaned = emptyToUndefined(val);
+      return cleaned === undefined ? undefined : cleaned.toLowerCase();
+    },
+    z
+      .enum(["true", "false", "1", "0"])
+      .transform((v) => v === "true" || v === "1")
+      .default(defaultValue)
+  );
+
+const shopNameField = z.preprocess(
+  emptyToUndefined,
+  z
+    .string()
+    .transform((val) => val.replace(/[<>"\r\n]/g, "").trim().slice(0, 60))
+    .transform((val) => val || "Computech")
+    .default("Computech")
+);
+
 const envSchema = z
   .object({
     NODE_ENV: z.enum(["development", "production", "test"]).default("development"),
@@ -15,8 +65,26 @@ const envSchema = z
     EMAIL_USER: z.string().trim().optional().default(""),
     GMAIL_APP_PASSWORD: z.string().trim().optional().default(""),
     OTP_SECRET: z.string().min(1).optional(),
+    FRONTEND_URL: optionalHttpUrl("FRONTEND_URL"),
+    PUBLIC_API_URL: optionalHttpUrl("PUBLIC_API_URL"),
+    PAYHERE_MERCHANT_ID: z.preprocess(emptyToUndefined, z.string().max(100).optional()),
+    PAYHERE_MERCHANT_SECRET: z.preprocess(emptyToUndefined, z.string().max(200).optional()),
+    PAYHERE_SANDBOX: envBoolean(true),
+    PAYMENT_WINDOW_MINUTES: z.preprocess(
+      emptyToUndefined,
+      z.coerce.number().int().min(10).max(1440).default(30)
+    ),
+    SHOP_NAME: shopNameField,
+    ADMIN_NOTIFY_EMAIL: z.preprocess(
+      emptyToUndefined,
+      z.string().toLowerCase().pipe(z.email("ADMIN_NOTIFY_EMAIL must be a valid email")).optional()
+    ),
   })
   .superRefine((data, ctx) => {
+    const payhereEnabled = Boolean(
+      data.PAYHERE_MERCHANT_ID && data.PAYHERE_MERCHANT_SECRET && data.PUBLIC_API_URL
+    );
+
     if (data.NODE_ENV === "production") {
       if (data.JWT_KEY.length < 32) {
         ctx.addIssue({
@@ -39,6 +107,13 @@ const envSchema = z
           message: "GMAIL_APP_PASSWORD is required in production",
         });
       }
+      if (payhereEnabled && !data.PUBLIC_API_URL.startsWith("https://")) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["PUBLIC_API_URL"],
+          message: "PUBLIC_API_URL must start with https:// in production when PayHere is enabled",
+        });
+      }
     }
   });
 
@@ -49,10 +124,21 @@ const parsed = envSchema.safeParse({
   JWT_KEY: process.env.JWT_KEY,
   JWT_EXPIRES_IN: process.env.JWT_EXPIRES_IN || undefined,
   CORS_ORIGINS: process.env.CORS_ORIGINS || undefined,
-  TRUST_PROXY: process.env.TRUST_PROXY !== undefined && process.env.TRUST_PROXY !== "" ? process.env.TRUST_PROXY : undefined,
+  TRUST_PROXY:
+    process.env.TRUST_PROXY !== undefined && process.env.TRUST_PROXY !== ""
+      ? process.env.TRUST_PROXY
+      : undefined,
   EMAIL_USER: process.env.EMAIL_USER || undefined,
   GMAIL_APP_PASSWORD: process.env.GMAIL_APP_PASSWORD || undefined,
   OTP_SECRET: process.env.OTP_SECRET || undefined,
+  FRONTEND_URL: process.env.FRONTEND_URL,
+  PUBLIC_API_URL: process.env.PUBLIC_API_URL,
+  PAYHERE_MERCHANT_ID: process.env.PAYHERE_MERCHANT_ID,
+  PAYHERE_MERCHANT_SECRET: process.env.PAYHERE_MERCHANT_SECRET,
+  PAYHERE_SANDBOX: process.env.PAYHERE_SANDBOX,
+  PAYMENT_WINDOW_MINUTES: process.env.PAYMENT_WINDOW_MINUTES,
+  SHOP_NAME: process.env.SHOP_NAME,
+  ADMIN_NOTIFY_EMAIL: process.env.ADMIN_NOTIFY_EMAIL,
 });
 
 if (!parsed.success) {
@@ -69,6 +155,41 @@ const corsOrigins = Object.freeze(
     .filter(Boolean)
 );
 
+const defaultFrontendUrl = (corsOrigins[0] || "http://localhost:5173").replace(/\/+$/, "");
+const payhereMerchantId = parsed.data.PAYHERE_MERCHANT_ID || "";
+const payhereMerchantSecret = parsed.data.PAYHERE_MERCHANT_SECRET || "";
+const publicApiUrl = parsed.data.PUBLIC_API_URL || "";
+
+const payhereRequiredMap = [
+  ["PAYHERE_MERCHANT_ID", Boolean(payhereMerchantId)],
+  ["PAYHERE_MERCHANT_SECRET", Boolean(payhereMerchantSecret)],
+  ["PUBLIC_API_URL", Boolean(publicApiUrl)],
+];
+const presentCount = payhereRequiredMap.filter(([, present]) => present).length;
+if (presentCount > 0 && presentCount < payhereRequiredMap.length) {
+  const missingNames = payhereRequiredMap
+    .filter(([, present]) => !present)
+    .map(([name]) => name);
+  console.warn(
+    `PayHere is partially configured and will remain disabled; missing: ${missingNames.join(", ")}`
+  );
+}
+
+const payhereEnabled = presentCount === payhereRequiredMap.length;
+const payhereSandbox = parsed.data.PAYHERE_SANDBOX;
+
+if (parsed.data.NODE_ENV === "production" && payhereSandbox) {
+  console.warn("PayHere is configured in sandbox mode in production");
+}
+
+const payhereConfig = Object.freeze({
+  enabled: payhereEnabled,
+  merchantId: payhereMerchantId,
+  merchantSecret: payhereMerchantSecret,
+  sandbox: payhereSandbox,
+  actionUrl: payhereSandbox ? PAYHERE_SANDBOX_URL : PAYHERE_LIVE_URL,
+});
+
 export const env = Object.freeze({
   NODE_ENV: parsed.data.NODE_ENV,
   PORT: parsed.data.PORT,
@@ -80,6 +201,12 @@ export const env = Object.freeze({
   EMAIL_USER: parsed.data.EMAIL_USER,
   GMAIL_APP_PASSWORD: parsed.data.GMAIL_APP_PASSWORD,
   OTP_SECRET: parsed.data.OTP_SECRET || parsed.data.JWT_KEY,
+  FRONTEND_URL: parsed.data.FRONTEND_URL || defaultFrontendUrl,
+  PUBLIC_API_URL: publicApiUrl,
+  PAYHERE: payhereConfig,
+  PAYMENT_WINDOW_MINUTES: parsed.data.PAYMENT_WINDOW_MINUTES,
+  SHOP_NAME: parsed.data.SHOP_NAME,
+  ADMIN_NOTIFY_EMAIL: parsed.data.ADMIN_NOTIFY_EMAIL || "",
 });
 
 const SEED_PASSWORD_DENY_LIST = new Set([
