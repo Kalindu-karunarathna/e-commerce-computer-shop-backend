@@ -37,6 +37,10 @@ export const RATE_LIMITS = Object.freeze({
     windowMs: ONE_HOUR_MS,
     limit: 15,
   }),
+  PAYMENT_INIT: Object.freeze({
+    windowMs: FIFTEEN_MINUTES_MS,
+    limit: 10,
+  }),
 });
 
 const RATE_LIMIT_MESSAGE = Object.freeze({
@@ -93,5 +97,9 @@ export const validateOtpLimiter = createLimiter(RATE_LIMITS.VALIDATE_OTP, {
 });
 
 export const orderCreateLimiter = createLimiter(RATE_LIMITS.ORDER_CREATE, {
+  keyGenerator: (req) => req.user?.id || ipKeyGenerator(req.ip || "unknown"),
+});
+
+export const paymentInitLimiter = createLimiter(RATE_LIMITS.PAYMENT_INIT, {
   keyGenerator: (req) => req.user?.id || ipKeyGenerator(req.ip || "unknown"),
 });
