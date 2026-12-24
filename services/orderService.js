@@ -319,10 +319,12 @@ export async function cancelOrder({
 }
 
 /**
- * Admin order status transition with conditional concurrency guard.
+ * Admin order status transition with payment guard and conditional concurrency guard.
  */
 export async function updateOrderStatusAdmin({ orderId, nextStatus, notes }) {
-  const existing = await Order.findOne({ orderId }).select("status").lean();
+  const existing = await Order.findOne({ orderId })
+    .select("status paymentMethod paymentStatus")
+    .lean();
   if (!existing) {
     throw new HttpError(404, "order not found");
   }
@@ -348,14 +350,28 @@ export async function updateOrderStatusAdmin({ orderId, nextStatus, notes }) {
     });
   }
 
+  const paymentMethod = existing.paymentMethod ?? "cod";
+  const requiresPaid =
+    paymentMethod === "payhere" && PAYMENT_REQUIRED_STATUSES.includes(nextStatus);
+
+  if (requiresPaid && existing.paymentStatus !== "paid") {
+    throw new HttpError(409, "payment has not been completed for this order");
+  }
+
   const now = new Date();
   const $set = { status: nextStatus };
   if (notes !== undefined) {
     $set.notes = notes;
   }
 
-  const updated = await Order.findOneAndUpdate(
-    { orderId, status: existing.status },
+  const conditionalFilter = {
+    orderId,
+    status: existing.status,
+    ...(requiresPaid ? { paymentStatus: "paid" } : {}),
+  };
+
+  let updated = await Order.findOneAndUpdate(
+    conditionalFilter,
     {
       $set,
       $push: {
@@ -371,13 +387,21 @@ export async function updateOrderStatusAdmin({ orderId, nextStatus, notes }) {
   );
 
   if (!updated) {
-    // Another admin modified this order concurrently.
-    const fresh = await Order.findOne({ orderId }).select("status").lean();
+    const fresh = await Order.findOne({ orderId })
+      .select("status paymentMethod paymentStatus")
+      .lean();
     if (!fresh) {
       throw new HttpError(404, "order not found");
     }
     if (fresh.status === nextStatus) {
       throw new HttpError(409, `order is already ${fresh.status}`);
+    }
+    if (
+      (fresh.paymentMethod ?? "cod") === "payhere" &&
+      PAYMENT_REQUIRED_STATUSES.includes(nextStatus) &&
+      fresh.paymentStatus !== "paid"
+    ) {
+      throw new HttpError(409, "payment has not been completed for this order");
     }
     throw new HttpError(
       409,
@@ -385,6 +409,33 @@ export async function updateOrderStatusAdmin({ orderId, nextStatus, notes }) {
     );
   }
 
-  // TODO(Step 4): send order status update e-mail here
+  // When a COD order becomes delivered, mark cash collected automatically.
+  if (nextStatus === "delivered" && paymentMethod === "cod") {
+    const collected = await Order.findOneAndUpdate(
+      {
+        orderId,
+        paymentMethod: { $in: ["cod", null] },
+        paymentStatus: { $in: ["unpaid", null] },
+      },
+      {
+        $set: { paymentStatus: "paid", paidAt: now },
+        $push: paymentLogPush("cod_collected", "system", "Cash collected on delivery", now),
+      },
+      { new: true }
+    );
+    if (collected) {
+      updated = collected;
+    }
+  }
+
+  const statusEmailMap = {
+    processing: "order_processing",
+    shipped: "order_shipped",
+    delivered: "order_delivered",
+  };
+  if (statusEmailMap[nextStatus]) {
+    void notifyOrder(statusEmailMap[nextStatus], updated);
+  }
+
   return updated;
 }
