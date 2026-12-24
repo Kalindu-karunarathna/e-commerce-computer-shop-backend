@@ -2,12 +2,24 @@ import nodemailer from "nodemailer";
 import { env } from "../config/env.js";
 
 let transporter = null;
+let customTransport = null;
+
+/**
+ * For tests only: override the mail transport (an object with `sendMail(msg)`).
+ * Pass `null` to restore the default Nodemailer SMTP transport.
+ */
+export function setMailTransport(transport) {
+  customTransport = transport || null;
+}
 
 export function isMailConfigured() {
-  return Boolean(env.EMAIL_USER && env.GMAIL_APP_PASSWORD);
+  return Boolean(customTransport || (env.EMAIL_USER && env.GMAIL_APP_PASSWORD));
 }
 
 function getTransporter() {
+  if (customTransport) {
+    return customTransport;
+  }
   if (!transporter) {
     transporter = nodemailer.createTransport({
       service: "gmail",
@@ -29,7 +41,10 @@ export async function sendMail({ to, subject, text, html }) {
   }
 
   return getTransporter().sendMail({
-    from: env.EMAIL_USER,
+    from: {
+      name: env.SHOP_NAME,
+      address: env.EMAIL_USER || "no-reply@computech.local",
+    },
     to,
     subject,
     text,
