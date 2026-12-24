@@ -5,6 +5,7 @@ import {
   getAllOrders,
   getOrderById,
   getOrders,
+  updateOrderPayment,
   UpdateOrderStatus,
 } from "../controllers/orderControllers.js";
 import { requireAdmin, requireAuth } from "../middleware/auth.js";
@@ -15,6 +16,7 @@ import {
   orderCreateSchema,
   orderListQuerySchema,
   orderManageQuerySchema,
+  orderPaymentUpdateSchema,
   orderStatusUpdateSchema,
 } from "../validators/orderValidators.js";
 
@@ -31,6 +33,12 @@ orderRouter.post(
   orderCreateLimiter,
   validate(orderCancelSchema),
   cancelOrderByCustomer
+);
+orderRouter.put(
+  "/:orderId/payment",
+  requireAdmin,
+  validate(orderPaymentUpdateSchema),
+  updateOrderPayment
 );
 orderRouter.put("/:orderId", requireAdmin, validate(orderStatusUpdateSchema), UpdateOrderStatus);
 

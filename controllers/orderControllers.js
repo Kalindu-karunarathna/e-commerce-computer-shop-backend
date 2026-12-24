@@ -1,11 +1,13 @@
 import Order from "../models/order.js";
 import { CUSTOMER_CANCELLABLE, ORDER_STATUSES } from "../constants/orderStatus.js";
+import { PAYMENT_STATUSES } from "../constants/payment.js";
 import { isAdmin } from "../middleware/auth.js";
 import { escapeRegex } from "../utils/slug.js";
 import { HttpError } from "../utils/httpError.js";
 import {
   cancelOrder,
   placeOrder,
+  updateOrderPaymentAdmin,
   updateOrderStatusAdmin,
 } from "../services/orderService.js";
 import { orderToJSON } from "../services/orderView.js";
@@ -43,9 +45,11 @@ export async function getOrders(req, res) {
 }
 
 export async function getAllOrders(req, res) {
-  const { page, limit, status, q } = req.validatedQuery;
+  const { page, limit, status, paymentStatus, paymentMethod, q } = req.validatedQuery;
   const filter = {};
   if (status) filter.status = status;
+  if (paymentStatus) filter.paymentStatus = paymentStatus;
+  if (paymentMethod) filter.paymentMethod = paymentMethod;
   if (q) {
     const rx = new RegExp(escapeRegex(q), "i");
     filter.$or = [
@@ -56,7 +60,7 @@ export async function getAllOrders(req, res) {
     ];
   }
 
-  const [docs, total, countRows] = await Promise.all([
+  const [docs, total, countRows, paymentCountRows] = await Promise.all([
     Order.find(filter)
       .sort({ date: -1, _id: -1 })
       .skip((page - 1) * limit)
@@ -64,11 +68,29 @@ export async function getAllOrders(req, res) {
       .lean(),
     Order.countDocuments(filter),
     Order.aggregate([{ $group: { _id: "$status", count: { $sum: 1 } } }]),
+    Order.aggregate([
+      {
+        $group: {
+          _id: {
+            $ifNull: [
+              "$paymentStatus",
+              { $cond: [{ $eq: ["$status", "delivered"] }, "paid", "unpaid"] },
+            ],
+          },
+          count: { $sum: 1 },
+        },
+      },
+    ]),
   ]);
 
   const counts = Object.fromEntries(ORDER_STATUSES.map((s) => [s, 0]));
   for (const row of countRows) {
     if (row._id in counts) counts[row._id] = row.count;
+  }
+
+  const paymentCounts = Object.fromEntries(PAYMENT_STATUSES.map((s) => [s, 0]));
+  for (const row of paymentCountRows) {
+    if (row._id in paymentCounts) paymentCounts[row._id] = row.count;
   }
 
   res.json({
@@ -78,6 +100,7 @@ export async function getAllOrders(req, res) {
     total,
     totalPages: Math.ceil(total / limit),
     counts,
+    paymentCounts,
   });
 }
 
@@ -122,6 +145,22 @@ export async function UpdateOrderStatus(req, res) {
 
   res.json({
     message: "order updated successfully",
+    order: orderToJSON(order, req.user),
+  });
+}
+
+export async function updateOrderPayment(req, res) {
+  const { orderId } = req.params;
+  const { paymentStatus, note } = req.body;
+
+  const order = await updateOrderPaymentAdmin({
+    orderId,
+    targetStatus: paymentStatus,
+    note,
+  });
+
+  res.json({
+    message: "payment updated successfully",
     order: orderToJSON(order, req.user),
   });
 }

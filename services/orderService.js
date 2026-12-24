@@ -439,3 +439,101 @@ export async function updateOrderStatusAdmin({ orderId, nextStatus, notes }) {
 
   return updated;
 }
+
+/**
+ * Admin manual payment status update (`paid` or `refunded`) with atomic conditional guard.
+ */
+export async function updateOrderPaymentAdmin({ orderId, targetStatus, note }) {
+  const existing = await Order.findOne({ orderId })
+    .select("status paymentMethod paymentStatus")
+    .lean();
+
+  if (!existing) {
+    throw new HttpError(404, "order not found");
+  }
+
+  const currentPaymentStatus =
+    existing.paymentStatus || (existing.status === "delivered" ? "paid" : "unpaid");
+
+  const now = new Date();
+
+  if (targetStatus === "paid") {
+    if (existing.status === "cancelled") {
+      throw new HttpError(409, "order is cancelled");
+    }
+    if (currentPaymentStatus !== "unpaid" && currentPaymentStatus !== "failed") {
+      throw new HttpError(
+        409,
+        `cannot change payment status from ${currentPaymentStatus} to paid`
+      );
+    }
+
+    const updated = await Order.findOneAndUpdate(
+      {
+        orderId,
+        status: { $ne: "cancelled" },
+        paymentStatus: { $in: ["unpaid", "failed", null] },
+      },
+      {
+        $set: {
+          paymentStatus: "paid",
+          paidAt: now,
+          paymentExpiresAt: null,
+        },
+        $push: paymentLogPush("manual_paid", "admin", note, now),
+      },
+      { new: true }
+    );
+
+    if (!updated) {
+      const fresh = await Order.findOne({ orderId })
+        .select("status paymentStatus")
+        .lean();
+      if (!fresh) throw new HttpError(404, "order not found");
+      if (fresh.status === "cancelled") throw new HttpError(409, "order is cancelled");
+      const freshStatus = fresh.paymentStatus || "unpaid";
+      throw new HttpError(
+        409,
+        `cannot change payment status from ${freshStatus} to paid`
+      );
+    }
+
+    if ((updated.paymentMethod ?? "cod") === "payhere") {
+      void notifyOrder("payment_received", updated);
+      void notifyOrder("admin_new_order", updated);
+    }
+    return updated;
+  }
+
+  if (targetStatus === "refunded") {
+    if (currentPaymentStatus !== "refund_due") {
+      throw new HttpError(
+        409,
+        `cannot change payment status from ${currentPaymentStatus} to refunded`
+      );
+    }
+
+    const updated = await Order.findOneAndUpdate(
+      { orderId, paymentStatus: "refund_due" },
+      {
+        $set: { paymentStatus: "refunded" },
+        $push: paymentLogPush("manual_refunded", "admin", note, now),
+      },
+      { new: true }
+    );
+
+    if (!updated) {
+      const fresh = await Order.findOne({ orderId }).select("paymentStatus").lean();
+      if (!fresh) throw new HttpError(404, "order not found");
+      throw new HttpError(
+        409,
+        `cannot change payment status from ${fresh.paymentStatus || "unpaid"} to refunded`
+      );
+    }
+
+    void notifyOrder("refund_completed", updated);
+    return updated;
+  }
+
+  throw new HttpError(400, "invalid paymentStatus");
+}

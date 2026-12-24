@@ -72,6 +72,8 @@ export const orderManageQuerySchema = {
         .default(20)
     ),
     status: z.preprocess(emptyToUndefined, z.enum(ORDER_STATUSES).optional()),
+    paymentStatus: z.preprocess(emptyToUndefined, z.enum(PAYMENT_STATUSES).optional()),
+    paymentMethod: z.preprocess(emptyToUndefined, z.enum(PAYMENT_METHODS).optional()),
     q: z.preprocess(
       emptyToUndefined,
       z.string().trim().max(100, "q must be at most 100 characters").optional()
@@ -99,5 +101,18 @@ export const orderStatusUpdateSchema = {
       .trim()
       .max(500, "notes must be at most 500 characters")
       .optional(),
+  }),
+};
+
+export const orderPaymentUpdateSchema = {
+  body: z.object({
+    paymentStatus: z.enum(["paid", "refunded"], {
+      error: "paymentStatus must be one of: paid, refunded",
+    }),
+    note: z
+      .string({ error: "note is required" })
+      .trim()
+      .min(3, "note must be at least 3 characters")
+      .max(300, "note must be at most 300 characters"),
   }),
 };
