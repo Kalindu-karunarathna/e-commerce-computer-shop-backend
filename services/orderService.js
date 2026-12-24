@@ -206,7 +206,7 @@ export async function placeOrder(user, body, { saveOrder } = {}) {
 
 /**
  * Atomically cancels an order and restores stock exactly once.
- * Used by both customer cancellation and admin status updates to "cancelled".
+ * Used by customer cancellation, admin status updates to "cancelled", and system payment expiry.
  */
 export async function cancelOrder({
   orderId,
@@ -215,12 +215,18 @@ export async function cancelOrder({
   ownerEmail,
   reason = "",
   updateNotes,
+  paymentGuard,
+  logEvent,
+  logNote,
 }) {
   const now = new Date();
   const filter = {
     orderId,
     status: { $in: allowedFrom },
     ...(ownerEmail ? { email: ownerEmail } : {}),
+    ...(Array.isArray(paymentGuard) && paymentGuard.length > 0
+      ? { paymentStatus: { $in: paymentGuard } }
+      : {}),
   };
 
   const $set = {
@@ -228,34 +234,38 @@ export async function cancelOrder({
     cancelledAt: now,
     cancelReason: reason,
     cancelledBy: by,
+    paymentExpiresAt: null,
   };
   if (updateNotes !== undefined) {
     $set.notes = updateNotes;
   }
 
+  const $push = {
+    statusHistory: {
+      status: "cancelled",
+      at: now,
+      by,
+      note: reason,
+    },
+    ...(logEvent ? paymentLogPush(logEvent, by, logNote ?? reason, now) : {}),
+  };
+
   const claimed = await Order.findOneAndUpdate(
     filter,
-    {
-      $set,
-      $push: {
-        statusHistory: {
-          status: "cancelled",
-          at: now,
-          by,
-          note: reason,
-        },
-      },
-    },
+    { $set, $push },
     { new: true }
   );
 
   if (!claimed) {
-    const existing = await Order.findOne({ orderId }).select("email status").lean();
+    const existing = await Order.findOne({ orderId }).select("email status paymentStatus").lean();
     if (!existing || (ownerEmail && existing.email !== ownerEmail)) {
       throw new HttpError(404, "order not found");
     }
     if (by === "customer") {
       throw new HttpError(409, "this order can no longer be cancelled");
+    }
+    if (by === "system") {
+      throw new HttpError(409, "order can no longer be expired");
     }
     if (existing.status === "cancelled") {
       throw new HttpError(409, "order is already cancelled");
@@ -287,8 +297,25 @@ export async function cancelOrder({
     }
   }
 
-  // TODO(Step 4): trigger cancellation e-mail and payment refund workflow here
-  return claimed;
+  // Refund convergence: if an online-paid order was cancelled (or paid concurrently), mark refund_due.
+  // TODO(future): trigger automated refund via PayHere Refund API instead of manual portal refund.
+  const refundConverged = await Order.findOneAndUpdate(
+    { _id: claimed._id, paymentMethod: "payhere", paymentStatus: "paid" },
+    {
+      $set: { paymentStatus: "refund_due" },
+      $push: paymentLogPush("refund_due", by, "Order cancelled after online payment"),
+    },
+    { new: true }
+  );
+
+  if (refundConverged) {
+    void notifyOrder("admin_refund_due", refundConverged);
+  }
+
+  const finalOrder = refundConverged || (await Order.findById(claimed._id)) || claimed;
+  void notifyOrder("order_cancelled", finalOrder);
+
+  return finalOrder;
 }
 
 /**
