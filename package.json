@@ -13,6 +13,7 @@
     "seed": "node scripts/seed.js",
     "migrate:step2": "node scripts/migrate-step2.js",
     "migrate:step3": "node scripts/migrate-step3.js",
+    "migrate:step4": "node scripts/migrate-step4.js",
     "test": "echo \"Error: no test specified\" && exit 1"
   },
   "author": "kalindu",
